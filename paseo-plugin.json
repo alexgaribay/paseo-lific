@@ -1,0 +1,6 @@
+{
+  "id": "paseo-lific",
+  "name": "Lific",
+  "description": "Browse Paseo projects that already have a Lific repository binding.",
+  "requirements": { "paseo": ">=0.21.1" }
+}
