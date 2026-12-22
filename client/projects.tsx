@@ -1,12 +1,15 @@
+import type { RpcOutput } from "@getpaseo/plugin";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { ExternalLink, FlatList, ScrollView } from "@getpaseo/plugin/client/ui";
 import { skipToken, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { cachedIssuesRpc, cachedProjectsRpc, linkedProjectsRpc, openIssuesRpc } from "../shared/projects";
+import { cachedIssuesRpc, cachedProjectsRpc, linkedProjectsRpc, openIssuesRpc, openStatuses } from "../shared/projects";
 
 const statusLabel = { active: "In progress", todo: "To do", backlog: "Backlog" };
 const freshForMs = 60_000;
+type Issue = RpcOutput<typeof openIssuesRpc>["issues"][number];
+type TicketRow = Issue | { status: Issue["status"]; count: number };
 
 export function LinkedProjects({ theme, host, layout }: PluginScreenProps) {
   const list = useRpc(linkedProjectsRpc);
@@ -47,8 +50,21 @@ export function LinkedProjects({ theme, host, layout }: PluginScreenProps) {
   const loading = projects.isFetching || tickets.isFetching;
   const muted = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 };
   const padding = layout.compact ? 16 : 24;
-  const count = ticketData?.issues.length;
+  const issues = ticketData?.issues;
+  const count = issues?.length;
   const limited = ticketData?.limited;
+  const statusColor = { active: colors.accent, todo: colors.statusWarning, backlog: colors.foregroundMuted };
+  const rows = useMemo(() => {
+    if (!issues?.length) return [];
+    const byStatus: Record<Issue["status"], Issue[]> = { active: [], todo: [], backlog: [] };
+    for (const issue of issues) byStatus[issue.status].push(issue);
+    const grouped: TicketRow[] = [];
+    for (const status of openStatuses) {
+      const group = byStatus[status];
+      if (group.length) grouped.push({ status, count: group.length }, ...group);
+    }
+    return grouped;
+  }, [issues]);
 
   return (
     <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0, padding, gap: 12 }}>
@@ -97,22 +113,29 @@ export function LinkedProjects({ theme, host, layout }: PluginScreenProps) {
           </Text>}
           {!!limited?.length && <Text style={muted}>Showing up to {ticketData?.limit} tickets each for {limited.map((status) => statusLabel[status]).join(", ")}. See the project overview for the rest.</Text>}
           {tickets.isError && <Text accessibilityLiveRegion="polite" style={muted}>{tickets.error.message}</Text>}
-          <FlatList key={selected.projectId} style={{ flex: 1 }} data={ticketData?.issues ?? []}
-            keyExtractor={(issue) => issue.identifier}
+          <FlatList key={selected.projectId} style={{ flex: 1 }} data={rows}
+            keyExtractor={(row) => "count" in row ? `status:${row.status}` : row.identifier}
             ListEmptyComponent={ticketData || !tickets.isError ? (
               <Text accessibilityLiveRegion="polite" style={muted}>
                 {ticketData ? "No open tickets in this project." : "Loading open tickets…"}
               </Text>
             ) : null}
-            renderItem={({ item }) => (
-              <View style={{ paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-                <ExternalLink href={item.url} accessibilityLabel={`${item.identifier}: ${item.title}, ${statusLabel[item.status]}`}>
-                  <Text style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14 }}>
-                    <Text style={muted}>{item.identifier} · {statusLabel[item.status]}</Text>
-                    {"\n"}
-                    {item.title}
-                  </Text>
-                </ExternalLink>
+            renderItem={({ item }) => "count" in item ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8, paddingHorizontal: 12,
+                backgroundColor: colors.surface1, borderStartWidth: 4, borderStartColor: statusColor[item.status] }}>
+                <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14, fontWeight: "600" }}>
+                  {statusLabel[item.status]} <Text style={muted}>· {item.count}</Text>
+                </Text>
+              </View>
+            ) : (
+              <View style={{ flexDirection: "row", gap: 12, paddingVertical: 10, paddingHorizontal: 12,
+                borderBottomWidth: 1, borderBottomColor: colors.border }}>
+                <Text style={[muted, { width: layout.compact ? 78 : 96 }]}>{item.identifier}</Text>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <ExternalLink href={item.url} accessibilityLabel={`${item.identifier}: ${item.title}, ${statusLabel[item.status]}`}>
+                    <Text style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14 }}>{item.title}</Text>
+                  </ExternalLink>
+                </View>
               </View>
             )} />
         </>
