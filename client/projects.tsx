@@ -1,10 +1,11 @@
-import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { ExternalLink, FlatList, ScrollView } from "@getpaseo/plugin/client/ui";
-import { skipToken, useQuery } from "@tanstack/react-query";
+import { useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { ExternalLink, FlatList, Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
-import { cachedProjectsRpc, lificFreshForMs, linkedProjectsRpc, openStatuses } from "../shared/projects";
+import { orderProjects, projectOrderSettings } from "../shared/project-order";
+import { openStatuses } from "../shared/projects";
 import { useOpenIssues } from "./issues";
+import { useLinkedProjects } from "./linked-projects";
 import { TicketDetail, ticketScreenId } from "./ticket";
 import { freshness, IconButton, Notice, StatusIcon, statusLabel, touchTarget, type Issue } from "./ui";
 
@@ -20,7 +21,7 @@ function ProjectTab({ name, active, compact, theme: { colors, fontSize }, onPres
 }) {
   const [hovered, setHovered] = useState(false);
   return (
-    <Pressable accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={onPress}
+    <Pressable accessibilityRole="tab" aria-selected={active} onPress={onPress}
       onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
       style={{ minHeight: compact ? touchTarget : undefined, justifyContent: "center",
         paddingVertical: 6, paddingHorizontal: 12, borderRadius: 6,
@@ -28,6 +29,24 @@ function ProjectTab({ name, active, compact, theme: { colors, fontSize }, onPres
       <Text style={{ color: active ? colors.foreground : colors.foregroundMuted, fontSize: fontSize?.base ?? 14, fontWeight: "500" }}>
         {name}
       </Text>
+    </Pressable>
+  );
+}
+
+/** Names the action where there is room; on a phone the tabs need the width. */
+function ReorderButton({ compact, theme, onPress }: { compact: boolean; theme: Theme; onPress(): void }) {
+  const [hovered, setHovered] = useState(false);
+  if (compact) return <IconButton icon="ListOrdered" label="Reorder projects" theme={theme} compact onPress={onPress} />;
+  const { colors, fontSize } = theme;
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel="Reorder projects" onPress={onPress}
+      onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
+      style={({ pressed }) => ({
+        flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 6, paddingHorizontal: 8, borderRadius: 6,
+        backgroundColor: pressed ? colors.surface2 : hovered ? colors.surface1 : "transparent",
+      })}>
+      <Icon name="ListOrdered" size={16} color={colors.foregroundMuted} />
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.base ?? 14 }}>Reorder</Text>
     </Pressable>
   );
 }
@@ -57,27 +76,16 @@ function TicketItem({ issue, active, singleLine, compact, theme, onPress }: {
   );
 }
 
-export function LinkedProjects({ theme, host, layout, openScreen }: PluginScreenProps) {
-  const list = useRpc(linkedProjectsRpc);
-  const readProjects = useRpc(cachedProjectsRpc);
+export function LinkedProjects({ theme, host, layout, openScreen, onReorder }: PluginScreenProps & { onReorder(): void }) {
+  const order = useSettings(projectOrderSettings);
   const [width, setWidth] = useState(0);
   const [selectedId, setSelectedId] = useState<string>();
   const [selectedTicket, setSelectedTicket] = useState<{
     hostId: string; projectId: string; identifier: string; issue: Issue;
   }>();
-  const projects = useQuery({
-    queryKey: ["paseo-lific", "linked-projects", host.id],
-    queryFn: () => list({}),
-    staleTime: lificFreshForMs,
-    retry: false,
-  });
-  const cachedProjects = useQuery({
-    queryKey: ["paseo-lific", "cached-projects", host.id],
-    queryFn: projects.data ? skipToken : () => readProjects({}),
-    retry: false,
-  });
-  const projectData = projects.data ?? cachedProjects.data?.data;
-  const links = projectData?.links;
+  const { live: projects, data: projectData } = useLinkedProjects(host.id);
+  const links = order.status === "loading" ? undefined
+    : orderProjects(projectData?.links, order.status === "ready" ? order.values.projectIds : undefined);
   const unavailable = projectData?.unavailable;
   const selected = links?.find((link) => link.projectId === selectedId) ?? links?.[0];
   const selection = selected && { projectId: selected.projectId, identifier: selected.identifier };
@@ -119,17 +127,26 @@ export function LinkedProjects({ theme, host, layout, openScreen }: PluginScreen
       <View aria-hidden={covered} importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
         style={[{ flex: 2, minWidth: split ? 400 : 0, minHeight: 0, paddingTop: 12 }, covered && layout.platform === "web" && unfocusable]}>
         {selected && (
-          <ScrollView horizontal accessibilityRole="tablist" accessibilityLabel="Linked Lific projects"
-            showsHorizontalScrollIndicator={layout.platform === "web"} style={{ flexGrow: 0 }}
-            contentContainerStyle={{ gap: 4, paddingHorizontal: padding - 12, paddingBottom: 4 }}>
-            {links?.map((link) => (
-              <ProjectTab key={link.projectId} name={link.paseoName} active={link.projectId === selected.projectId}
-                compact={layout.compact} theme={theme} onPress={() => {
-                  setSelectedId(link.projectId);
-                  if (link.projectId !== selected.projectId) setSelectedTicket(undefined);
-                }} />
-            ))}
-          </ScrollView>
+          <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, paddingEnd: padding }}>
+            <ScrollView horizontal accessibilityRole="tablist" accessibilityLabel="Linked Lific projects"
+              showsHorizontalScrollIndicator={layout.platform === "web"} style={{ flex: 1 }}
+              contentContainerStyle={{ gap: 4, paddingHorizontal: padding - 12, paddingBottom: 4 }}>
+              {links?.map((link) => (
+                <ProjectTab key={link.projectId} name={link.paseoName} active={link.projectId === selected.projectId}
+                  compact={layout.compact} theme={theme} onPress={() => {
+                    setSelectedId(link.projectId);
+                    if (link.projectId !== selected.projectId) setSelectedTicket(undefined);
+                  }} />
+              ))}
+            </ScrollView>
+            {links && links.length > 1 && (
+              <ReorderButton compact={layout.compact} theme={theme} onPress={() => {
+                // Reordering must not swap the project being read for the new first one.
+                setSelectedId(selected.projectId);
+                onReorder();
+              }} />
+            )}
+          </View>
         )}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 12, paddingHorizontal: padding }}>
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
@@ -147,6 +164,10 @@ export function LinkedProjects({ theme, host, layout, openScreen }: PluginScreen
             }} />
         </View>
         <View style={{ paddingTop: 8, paddingHorizontal: padding, gap: 8 }}>
+          {order.status === "loading" && !!projectData?.links.length && <Text style={muted}>Loading project order…</Text>}
+          {(order.status === "error" || order.status === "invalid") && !!links && links.length > 1 && (
+            <Notice theme={theme}>Could not read the saved project order. Showing projects alphabetically.</Notice>
+          )}
           {projects.isError && !(projectData && tickets.isError) && <Notice theme={theme}>{projectData
             ? "Could not refresh linked projects. Showing the last saved list."
             : "Could not load linked projects. Check Lific CLI authentication on this host."}</Notice>}

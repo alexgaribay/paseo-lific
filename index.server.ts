@@ -1,6 +1,7 @@
 import type { RpcInput } from "@getpaseo/plugin";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { hostCache } from "./server/cache";
+import { projectOrderSettings } from "./shared/project-order";
 import { getIssueDetail, listLinkedProjects, listOpenIssues } from "./server/projects";
 import { cachedIssueDetailRpc, cachedIssuesRpc, cachedProjectsRpc, issueDetailRpc, linkedProjectsRpc, openIssuesRpc } from "./shared/projects";
 
@@ -11,6 +12,7 @@ const issueDetailKey = ({ projectId, identifier, issueIdentifier }: RpcInput<typ
   JSON.stringify([projectId, identifier, issueIdentifier]);
 
 export default function contribute(server: PluginServerContext) {
+  server.registerSettings(projectOrderSettings);
   server.handle(cachedProjectsRpc, async (_, context) => {
     const cache = await hostCache(context);
     const snapshot = await cache?.read(projectKey, linkedProjectsRpc.output);

@@ -18,8 +18,10 @@ export function StatusIcon({ status, theme: { colors } }: { status: Issue["statu
   return <Icon name={statusIcon[status]} size={16} color={color[status]} />;
 }
 
-export function IconButton({ icon, label, theme: { colors }, compact, disabled = false, onPress }: {
+export function IconButton({ icon, label, theme: { colors }, compact, disabled = false, raised = false, onPress }: {
   icon: string; label: string; theme: Theme; compact: boolean; disabled?: boolean; onPress(): void;
+  /** Sits on a card, whose fill would hide the page's hover color. */
+  raised?: boolean;
 }) {
   const size = compact ? touchTarget : 32;
   const [hovered, setHovered] = useState(false);
@@ -29,7 +31,9 @@ export function IconButton({ icon, label, theme: { colors }, compact, disabled =
       style={({ pressed }) => ({
         width: size, height: size, alignItems: "center", justifyContent: "center", borderRadius: 6,
         opacity: disabled ? 0.5 : 1,
-        backgroundColor: pressed ? colors.surface2 : hovered && !disabled ? colors.surface1 : "transparent",
+        backgroundColor: disabled ? "transparent"
+          : raised ? (pressed || hovered ? colors.border : "transparent")
+          : pressed ? colors.surface2 : hovered ? colors.surface1 : "transparent",
       })}>
       <Icon name={icon} size={compact ? 20 : 16} color={colors.foregroundMuted} />
     </Pressable>

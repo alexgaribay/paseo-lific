@@ -2,6 +2,8 @@ import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plug
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import svg from "./client/lific.svg";
 import { LinkedProjects } from "./client/projects";
+import { ProjectOrder } from "./client/project-order";
+import { projectOrderSettings } from "./shared/project-order";
 import { TicketScreen, ticketScreenId } from "./client/ticket";
 
 const screenId = "linked-projects";
@@ -14,7 +16,14 @@ function LificItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
 }
 
 export default function contribute(client: PluginClientContext) {
-  const removeScreen = client.addScreen({ id: screenId, title: "Lific", Component: LinkedProjects });
+  const settingsId = projectOrderSettings.id;
+  const removeSettings = client.addSettingsScreen({
+    id: settingsId, title: "Project order", icon: "ListOrdered", Component: ProjectOrder,
+  });
+  const removeScreen = client.addScreen({
+    id: screenId, title: "Lific",
+    Component: (props) => <LinkedProjects {...props} onReorder={() => client.openSettings(settingsId)} />,
+  });
   const removeTicketScreen = client.addScreen({
     id: ticketScreenId, title: ({ ticket }) => ticket || "Lific ticket", Component: TicketScreen,
   });
@@ -23,5 +32,6 @@ export default function contribute(client: PluginClientContext) {
     removeItem();
     removeTicketScreen();
     removeScreen();
+    removeSettings();
   };
 }
