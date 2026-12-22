@@ -2,7 +2,7 @@ import { useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { ExternalLink, FlatList, Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
-import { orderProjects, projectOrderSettings } from "../shared/project-order";
+import { orderProjects, projectOrderSettings, visibleProjects } from "../shared/project-order";
 import { openStatuses } from "../shared/projects";
 import { useOpenIssues } from "./issues";
 import { useLinkedProjects } from "./linked-projects";
@@ -34,19 +34,19 @@ function ProjectTab({ name, active, compact, theme: { colors, fontSize }, onPres
 }
 
 /** Names the action where there is room; on a phone the tabs need the width. */
-function ReorderButton({ compact, theme, onPress }: { compact: boolean; theme: Theme; onPress(): void }) {
+function ManageProjectsButton({ compact, theme, onPress }: { compact: boolean; theme: Theme; onPress(): void }) {
   const [hovered, setHovered] = useState(false);
-  if (compact) return <IconButton icon="ListOrdered" label="Reorder projects" theme={theme} compact onPress={onPress} />;
+  if (compact) return <IconButton icon="SlidersHorizontal" label="Manage projects" theme={theme} compact onPress={onPress} />;
   const { colors, fontSize } = theme;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel="Reorder projects" onPress={onPress}
+    <Pressable accessibilityRole="button" accessibilityLabel="Manage projects" onPress={onPress}
       onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
       style={({ pressed }) => ({
         flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 6, paddingHorizontal: 8, borderRadius: 6,
         backgroundColor: pressed ? colors.surface2 : hovered ? colors.surface1 : "transparent",
       })}>
-      <Icon name="ListOrdered" size={16} color={colors.foregroundMuted} />
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.base ?? 14 }}>Reorder</Text>
+      <Icon name="SlidersHorizontal" size={16} color={colors.foregroundMuted} />
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.base ?? 14 }}>Manage</Text>
     </Pressable>
   );
 }
@@ -76,7 +76,7 @@ function TicketItem({ issue, active, singleLine, compact, theme, onPress }: {
   );
 }
 
-export function LinkedProjects({ theme, host, layout, openScreen, onReorder }: PluginScreenProps & { onReorder(): void }) {
+export function LinkedProjects({ theme, host, layout, openScreen, onManageProjects }: PluginScreenProps & { onManageProjects(): void }) {
   const order = useSettings(projectOrderSettings);
   const [width, setWidth] = useState(0);
   const [selectedId, setSelectedId] = useState<string>();
@@ -84,8 +84,11 @@ export function LinkedProjects({ theme, host, layout, openScreen, onReorder }: P
     hostId: string; projectId: string; identifier: string; issue: Issue;
   }>();
   const { live: projects, data: projectData } = useLinkedProjects(host.id);
+  const linked = projectData?.links;
+  const preferences = order.status === "ready" ? order.values : undefined;
   const links = order.status === "loading" ? undefined
-    : orderProjects(projectData?.links, order.status === "ready" ? order.values.projectIds : undefined);
+    : orderProjects(visibleProjects(linked, preferences?.hiddenProjectIds), preferences?.projectIds);
+  const allHidden = links?.length === 0 && !!linked?.length;
   const unavailable = projectData?.unavailable;
   const selected = links?.find((link) => link.projectId === selectedId) ?? links?.[0];
   const selection = selected && { projectId: selected.projectId, identifier: selected.identifier };
@@ -139,13 +142,10 @@ export function LinkedProjects({ theme, host, layout, openScreen, onReorder }: P
                   }} />
               ))}
             </ScrollView>
-            {links && links.length > 1 && (
-              <ReorderButton compact={layout.compact} theme={theme} onPress={() => {
-                // Reordering must not swap the project being read for the new first one.
-                setSelectedId(selected.projectId);
-                onReorder();
-              }} />
-            )}
+            <ManageProjectsButton compact={layout.compact} theme={theme} onPress={() => {
+              setSelectedId(selected.projectId);
+              onManageProjects();
+            }} />
           </View>
         )}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 12, paddingHorizontal: padding }}>
@@ -157,6 +157,7 @@ export function LinkedProjects({ theme, host, layout, openScreen, onReorder }: P
             <Text numberOfLines={layout.compact ? undefined : 1} style={muted}>{summary}</Text>
           </View>
           {selected && <ExternalLink href={selected.url} accessibilityLabel={`Open ${selected.lificName} in Lific`}>Open in Lific</ExternalLink>}
+          {allHidden && <ManageProjectsButton compact={layout.compact} theme={theme} onPress={onManageProjects} />}
           <IconButton icon="RefreshCw" label="Refresh Lific projects and tickets" theme={theme} compact={layout.compact} disabled={loading}
             onPress={() => {
               void projects.refetch();
@@ -175,7 +176,8 @@ export function LinkedProjects({ theme, host, layout, openScreen, onReorder }: P
           {tickets.isError && <Notice theme={theme}>{ticketData
             ? `${tickets.error.message} Showing saved tickets.` : tickets.error.message}</Notice>}
           {!!limited?.length && <Text style={muted}>{`Showing up to ${ticketData?.limit} tickets each for ${limited.map((status) => statusLabel[status]).join(", ")}. Open the project in Lific for the rest.`}</Text>}
-          {links?.length === 0 && !unavailable?.length && (
+          {allHidden && <Text style={muted}>All linked projects are hidden. Use Manage projects to show them again.</Text>}
+          {!allHidden && links?.length === 0 && !unavailable?.length && (
             <Text style={muted}>No Paseo projects are linked to Lific on this host. Run lific bind in a repository to link it.</Text>
           )}
         </View>

@@ -7,6 +7,7 @@ export const projectOrderSettings = defineSettings({
   version: 1,
   schema: z.object({
     projectIds: z.array(z.string()).refine((ids) => new Set(ids).size === ids.length, "Duplicate project IDs").default([]),
+    hiddenProjectIds: z.array(z.string()).default([]),
   }),
 });
 
@@ -23,4 +24,10 @@ export function orderProjects<T extends { projectId: string }>(links: T[] | unde
   }
   ordered.push(...remaining.values());
   return ordered;
+}
+
+export function visibleProjects<T extends { projectId: string }>(links: T[] | undefined, hiddenIds: readonly string[] = []) {
+  if (!links?.length || !hiddenIds.length) return links;
+  const hidden = new Set(hiddenIds);
+  return links.filter((link) => !hidden.has(link.projectId));
 }

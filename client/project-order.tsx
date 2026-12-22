@@ -1,5 +1,5 @@
 import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { SettingsAction, SettingsCard, SettingsRow, SettingsSection } from "@getpaseo/plugin/client/ui";
+import { SettingsAction, SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Text, View } from "react-native";
 import { orderProjects, projectOrderSettings } from "../shared/project-order";
@@ -15,6 +15,7 @@ export function ProjectOrder({ host, theme, layout }: PluginSurfaceProps) {
   const ready = settings.status === "ready";
   const links = ready ? orderProjects(data?.links, settings.values.projectIds) : undefined;
   const unavailable = data?.unavailable;
+  const hidden = new Set(ready ? settings.values.hiddenProjectIds : []);
   const count = links?.length ?? 0;
   const movedIndex = outcome?.movedId ? links?.findIndex((link) => link.projectId === outcome.movedId) : undefined;
 
@@ -44,14 +45,27 @@ export function ProjectOrder({ host, theme, layout }: PluginSurfaceProps) {
     let slot = 0;
     const projectIds = settings.values.projectIds.map((id) => visibleIds.has(id) ? ids[slot++] : id);
     projectIds.push(...ids.slice(slot));
-    void report(settings.save({ projectIds }, settings.revision), {
+    void report(settings.save({ ...settings.values, projectIds }, settings.revision), {
       movedId, text: `Moved to ${to + 1} of ${ids.length}`,
     });
   }
 
   function reset() {
     if (settings.saving) return;
-    void report(settings.reset(), { text: "Alphabetical order restored" });
+    const saved = settings.status === "ready"
+      ? settings.save({ ...settings.values, projectIds: [] }, settings.revision)
+      : settings.reset();
+    void report(saved, { text: "Alphabetical order restored" });
+  }
+
+  function setVisible(projectId: string, visible: boolean, name: string) {
+    if (settings.status !== "ready" || settings.saving || hidden.has(projectId) !== visible) return;
+    const hiddenProjectIds = visible
+      ? settings.values.hiddenProjectIds.filter((id) => id !== projectId)
+      : [...settings.values.hiddenProjectIds, projectId];
+    void report(settings.save({ ...settings.values, hiddenProjectIds }, settings.revision), {
+      text: visible ? `${name} is visible` : `${name} is hidden`,
+    });
   }
 
   let message: string | undefined;
@@ -59,13 +73,13 @@ export function ProjectOrder({ host, theme, layout }: PluginSurfaceProps) {
   else if (ready && !data && !live.isError) message = "Loading linked projects…";
   else if (links && links.length < 2 && !unavailable?.length) {
     message = links.length
-      ? `${links[0].paseoName} is the only linked project. Link another to choose an order.`
+      ? `${links[0].paseoName} is the only linked project. You can change its visibility below.`
       : "No Paseo projects are linked to Lific on this host. Run lific bind in a repository to link it.";
   }
 
-  return (
+  const ordering = (
     <SettingsSection title="Project order"
-      info="Sets the order of the project tabs in Lific on this host. The first project opens by default. Newly linked projects are added to the end."
+      info="Sets the order of the project tabs in Lific on this host. The first visible project opens by default. Newly linked projects are added to the end."
       trailing={(
         // Paseo's trailing slot has no height of its own, so text that can shrink disappears.
         <Text accessibilityLiveRegion="polite" numberOfLines={1} style={[muted, { flexShrink: 0 }]}>
@@ -74,7 +88,7 @@ export function ProjectOrder({ host, theme, layout }: PluginSurfaceProps) {
       )}>
       {settings.saveError && (
         <SettingsCard>
-          <SettingsAction label="Project order not saved" error={settings.saveError} actionLabel="Reload"
+          <SettingsAction label="Project preferences not saved" error={settings.saveError} actionLabel="Reload"
             disabled={settings.saving} onPress={() => { void settings.reload(); }} />
         </SettingsCard>
       )}
@@ -137,5 +151,26 @@ export function ProjectOrder({ host, theme, layout }: PluginSurfaceProps) {
         </SettingsCard>
       )}
     </SettingsSection>
+  );
+  return (
+    <>
+      {ordering}
+      {!!links?.length && (
+        <SettingsSection title="Project visibility"
+          info="Hidden projects stay linked and keep their place in the order. Turn a project back on to restore its tab on this host.">
+          <SettingsCard>
+            {links.map((link) => (
+              <SettingsSwitch key={link.projectId} label={link.paseoName} hint={link.identifier}
+                value={!hidden.has(link.projectId)} disabled={settings.saving}
+                onValueChange={(visible) => setVisible(link.projectId, visible, link.paseoName)} />
+            ))}
+            {settings.saveError && (
+              <SettingsAction label="Project preferences not saved" error={settings.saveError} actionLabel="Reload"
+                disabled={settings.saving} onPress={() => { void settings.reload(); }} />
+            )}
+          </SettingsCard>
+        </SettingsSection>
+      )}
+    </>
   );
 }

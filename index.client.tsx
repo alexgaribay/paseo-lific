@@ -18,11 +18,11 @@ function LificItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
 export default function contribute(client: PluginClientContext) {
   const settingsId = projectOrderSettings.id;
   const removeSettings = client.addSettingsScreen({
-    id: settingsId, title: "Project order", icon: "ListOrdered", Component: ProjectOrder,
+    id: settingsId, title: "Projects", icon: "SlidersHorizontal", Component: ProjectOrder,
   });
   const removeScreen = client.addScreen({
     id: screenId, title: "Lific",
-    Component: (props) => <LinkedProjects {...props} onReorder={() => client.openSettings(settingsId)} />,
+    Component: (props) => <LinkedProjects {...props} onManageProjects={() => client.openSettings(settingsId)} />,
   });
   const removeTicketScreen = client.addScreen({
     id: ticketScreenId, title: ({ ticket }) => ticket || "Lific ticket", Component: TicketScreen,
