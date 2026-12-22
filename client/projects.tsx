@@ -1,54 +1,122 @@
-import { useRpc, type PluginPopoverProps } from "@getpaseo/plugin/client";
-import { ExternalLink, ScrollView } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
+import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { ExternalLink, FlatList, ScrollView } from "@getpaseo/plugin/client/ui";
+import { skipToken, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { linkedProjectsRpc } from "../shared/projects";
+import { cachedIssuesRpc, cachedProjectsRpc, linkedProjectsRpc, openIssuesRpc } from "../shared/projects";
 
-export function LinkedProjects({ theme, host }: PluginPopoverProps) {
+const statusLabel = { active: "In progress", todo: "To do", backlog: "Backlog" };
+const freshForMs = 60_000;
+
+export function LinkedProjects({ theme, host, layout }: PluginScreenProps) {
   const list = useRpc(linkedProjectsRpc);
-  const query = useQuery({
+  const listIssues = useRpc(openIssuesRpc);
+  const readProjects = useRpc(cachedProjectsRpc);
+  const readIssues = useRpc(cachedIssuesRpc);
+  const [selectedId, setSelectedId] = useState<string>();
+  const projects = useQuery({
     queryKey: ["paseo-lific", "linked-projects", host.id],
     queryFn: () => list({}),
+    staleTime: freshForMs,
     retry: false,
   });
-  const { links = [], unavailable = [] } = query.data ?? {};
+  const cachedProjects = useQuery({
+    queryKey: ["paseo-lific", "cached-projects", host.id],
+    queryFn: projects.data ? skipToken : () => readProjects({}),
+    retry: false,
+  });
+  const projectData = projects.data ?? cachedProjects.data?.data;
+  const links = projectData?.links;
+  const unavailable = projectData?.unavailable;
+  const selected = links?.find((link) => link.projectId === selectedId) ?? links?.[0];
+  const selection = selected && { projectId: selected.projectId, identifier: selected.identifier };
+  const tickets = useQuery({
+    queryKey: ["paseo-lific", "open-issues", host.id, selection],
+    queryFn: selection ? () => listIssues(selection) : skipToken,
+    staleTime: freshForMs,
+    retry: false,
+  });
+  const cachedTickets = useQuery({
+    queryKey: ["paseo-lific", "cached-issues", host.id, selection],
+    queryFn: selection && !tickets.data ? () => readIssues(selection) : skipToken,
+    retry: false,
+  });
+  const ticketData = tickets.data ?? cachedTickets.data?.data;
+  const savedAt = tickets.data ? tickets.dataUpdatedAt : cachedTickets.data?.savedAt;
   const { colors, fontSize } = theme;
-  const failed = query.isError || unavailable.length > 0;
-  const status = query.isPending ? "Checking repository bindings…"
-    : query.isError ? "Could not load Lific projects. Check the Lific CLI and its authentication on this host."
-    : unavailable.length ? `Could not resolve: ${unavailable.join(", ")}. Check the CLI and these repositories’ bindings.`
-    : links.length === 0 ? "No Paseo projects are linked to Lific on this host."
-    : null;
+  const loading = projects.isFetching || tickets.isFetching;
+  const muted = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 };
+  const padding = layout.compact ? 16 : 24;
+  const count = ticketData?.issues.length;
+  const limited = ticketData?.limited;
 
   return (
-    <View style={{ padding: 16, gap: 12, flexShrink: 1 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
-        <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: fontSize?.lg ?? 18, fontWeight: "600" }}>
-          Linked Lific projects
+    <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0, padding, gap: 12 }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 16 }}>
+        <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: fontSize?.xl ?? 20, fontWeight: "600" }}>
+          Open tickets
         </Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={failed ? "Retry Lific lookup" : "Refresh Lific projects"}
-          disabled={query.isFetching} onPress={() => { void query.refetch(); }}>
-          <Text style={{ color: query.isFetching ? colors.foregroundMuted : colors.foreground, fontSize: fontSize?.sm ?? 13 }}>
-            {failed ? "Retry" : "Refresh"}
-          </Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="Refresh Lific projects and tickets"
+          disabled={loading} onPress={() => {
+            void projects.refetch();
+            if (selected) void tickets.refetch();
+          }}>
+          <Text style={{ color: loading ? colors.foregroundMuted : colors.foreground }}>Refresh</Text>
         </Pressable>
       </View>
-      <ScrollView style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }}>
-        {status && <Text accessibilityLiveRegion="polite" style={{ color: colors.foregroundMuted, marginBottom: links.length ? 8 : 0 }}>{status}</Text>}
-        {links.map((link) => (
-          <View key={link.projectId} style={{ paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-            <ExternalLink href={link.url} accessibilityLabel={`Open ${link.paseoName} in Lific (${link.identifier})`}>
-              <Text style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14 }}>
-                <Text style={{ fontWeight: "500" }}>{link.paseoName}</Text>
-                {"\n"}
-                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 }}>
-                  {link.identifier} · {link.lificName}
-                </Text>
-              </Text>
-            </ExternalLink>
+      {!projectData && projects.isPending && <Text style={muted}>Checking repository bindings…</Text>}
+      {projects.isError && <Text style={muted}>{projectData
+        ? "Could not refresh linked projects. Showing the last saved list."
+        : "Could not load linked projects. Check Lific CLI authentication on this host."}</Text>}
+      {!!unavailable?.length && <Text style={muted}>Could not resolve: {unavailable.join(", ")}.</Text>}
+      {links?.length === 0 && !unavailable?.length && <Text style={muted}>No Paseo projects are linked to Lific on this host.</Text>}
+      {selected && (
+        <>
+          <ScrollView horizontal accessibilityLabel="Linked Lific projects" style={{ flexGrow: 0 }}
+            contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
+            {links?.map((link) => {
+              const active = link.projectId === selected.projectId;
+              return (
+                <Pressable key={link.projectId} accessibilityRole="button" accessibilityState={{ selected: active }}
+                  onPress={() => setSelectedId(link.projectId)}
+                  style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: colors.border,
+                    backgroundColor: active ? colors.surface2 : colors.surface0 }}>
+                  <Text style={{ color: colors.foreground, fontWeight: active ? "600" : "400" }}>{link.paseoName}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: fontSize?.lg ?? 18, fontWeight: "600" }}>
+              {selected.lificName}{count === undefined ? "" : ` · ${count}${limited?.length ? "+" : ""} open`}
+            </Text>
+            <ExternalLink href={selected.url}>Project overview</ExternalLink>
           </View>
-        ))}
-      </ScrollView>
+          {ticketData && (!tickets.data || tickets.isError) && <Text style={muted}>
+            Showing saved tickets{savedAt ? ` · ${new Date(savedAt).toLocaleString()}` : ""}
+          </Text>}
+          {!!limited?.length && <Text style={muted}>Showing up to {ticketData?.limit} tickets each for {limited.map((status) => statusLabel[status]).join(", ")}. See the project overview for the rest.</Text>}
+          {tickets.isError && <Text accessibilityLiveRegion="polite" style={muted}>{tickets.error.message}</Text>}
+          <FlatList key={selected.projectId} style={{ flex: 1 }} data={ticketData?.issues ?? []}
+            keyExtractor={(issue) => issue.identifier}
+            ListEmptyComponent={ticketData || !tickets.isError ? (
+              <Text accessibilityLiveRegion="polite" style={muted}>
+                {ticketData ? "No open tickets in this project." : "Loading open tickets…"}
+              </Text>
+            ) : null}
+            renderItem={({ item }) => (
+              <View style={{ paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+                <ExternalLink href={item.url} accessibilityLabel={`${item.identifier}: ${item.title}, ${statusLabel[item.status]}`}>
+                  <Text style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14 }}>
+                    <Text style={muted}>{item.identifier} · {statusLabel[item.status]}</Text>
+                    {"\n"}
+                    {item.title}
+                  </Text>
+                </ExternalLink>
+              </View>
+            )} />
+        </>
+      )}
     </View>
   );
 }

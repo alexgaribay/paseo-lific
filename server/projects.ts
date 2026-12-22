@@ -1,9 +1,11 @@
 import { homedir } from "node:os";
+import type { RpcInput } from "@getpaseo/plugin";
 import { execCommand, type PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
+import { openIssueStatus, openStatuses, type openIssuesRpc } from "../shared/projects";
 
 const bindingSchema = z.discriminatedUnion("resolution", [
-  z.object({ resolution: z.literal("one"), project: z.object({ id: z.number() }) }),
+  z.object({ resolution: z.literal("one"), project: z.object({ id: z.number(), identifier: z.string() }) }),
   z.object({ resolution: z.literal("none") }),
   z.object({ resolution: z.literal("ambiguous") }),
 ]);
@@ -77,6 +79,45 @@ export async function listLinkedProjects(_: unknown, { paseo }: PluginHandlerCon
     }
   }
 
+  if (!links.length && unavailable.length) {
+    throw new Error("Could not resolve Lific projects. Check the Lific CLI and its authentication on this host.");
+  }
   links.sort((a, b) => a.paseoName.localeCompare(b.paseoName));
   return { links, unavailable };
+}
+
+const issueListSchema = z.array(z.object({
+  identifier: z.string(),
+  title: z.string(),
+  status: openIssueStatus,
+  web_url: z.httpUrl(),
+}));
+const issueLimit = 500;
+
+export async function listOpenIssues(
+  { projectId, identifier }: RpcInput<typeof openIssuesRpc>,
+  { paseo }: PluginHandlerContext,
+) {
+  const { projects } = await paseo.projects.list();
+  const repo = projects.find((project) => project.projectId === projectId && project.projectKind === "git");
+  if (!repo) throw new Error("This Paseo repository is no longer registered.");
+  const binding = await resolveBinding(repo.projectRootPath);
+  if (binding.resolution !== "one" || binding.project.identifier !== identifier) {
+    throw new Error("Could not resolve this repository’s Lific binding. Refresh the project list and try again.");
+  }
+
+  const issues = await Promise.all(openStatuses.map(async (status) => {
+    const rows = issueListSchema.parse(await lific([
+      "issue", "list", `--project=${binding.project.identifier}`, "--status", status, "--limit", String(issueLimit),
+    ]));
+    return rows.map(({ web_url, ...row }) => ({ ...row, url: web_url }));
+  })).catch(() => {
+    throw new Error("Could not load tickets from Lific. Check the CLI and its authentication on this host.");
+  });
+
+  return {
+    issues: issues.flat(),
+    limited: openStatuses.filter((_, index) => issues[index].length >= issueLimit),
+    limit: issueLimit,
+  };
 }

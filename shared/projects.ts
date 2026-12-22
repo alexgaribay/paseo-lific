@@ -1,6 +1,10 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
+export function snapshotSchema<T extends z.ZodType>(data: T) {
+  return z.object({ data, savedAt: z.number().int().positive() });
+}
+
 export const linkedProjectsRpc = defineRpc({
   name: "projects.linked",
   input: z.object({}),
@@ -14,4 +18,34 @@ export const linkedProjectsRpc = defineRpc({
     })),
     unavailable: z.array(z.string()),
   }),
+});
+
+export const openStatuses = ["active", "todo", "backlog"] as const;
+export const openIssueStatus = z.enum(openStatuses);
+
+export const openIssuesRpc = defineRpc({
+  name: "projects.open-issues",
+  input: z.object({ projectId: z.string(), identifier: z.string() }),
+  output: z.object({
+    issues: z.array(z.object({
+      identifier: z.string(),
+      title: z.string(),
+      status: openIssueStatus,
+      url: z.httpUrl(),
+    })),
+    limited: z.array(openIssueStatus),
+    limit: z.number().int().positive(),
+  }),
+});
+
+export const cachedProjectsRpc = defineRpc({
+  name: "projects.cached-links",
+  input: linkedProjectsRpc.input,
+  output: snapshotSchema(linkedProjectsRpc.output).nullable(),
+});
+
+export const cachedIssuesRpc = defineRpc({
+  name: "projects.cached-issues",
+  input: openIssuesRpc.input,
+  output: snapshotSchema(openIssuesRpc.output).nullable(),
 });
