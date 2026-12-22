@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import type { RpcInput } from "@getpaseo/plugin";
 import { execCommand, type PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { openIssueStatus, openStatuses, type openIssuesRpc } from "../shared/projects";
+import { openIssueStatus, openStatuses, type issueDetailRpc, type openIssuesRpc } from "../shared/projects";
 
 const bindingSchema = z.discriminatedUnion("resolution", [
   z.object({ resolution: z.literal("one"), project: z.object({ id: z.number(), identifier: z.string() }) }),
@@ -94,7 +94,7 @@ const issueListSchema = z.array(z.object({
 }));
 const issueLimit = 500;
 
-export async function listOpenIssues(
+async function requireProjectBinding(
   { projectId, identifier }: RpcInput<typeof openIssuesRpc>,
   { paseo }: PluginHandlerContext,
 ) {
@@ -105,10 +105,14 @@ export async function listOpenIssues(
   if (binding.resolution !== "one" || binding.project.identifier !== identifier) {
     throw new Error("Could not resolve this repository’s Lific binding. Refresh the project list and try again.");
   }
+  return binding.project;
+}
 
+export async function listOpenIssues(input: RpcInput<typeof openIssuesRpc>, context: PluginHandlerContext) {
+  const project = await requireProjectBinding(input, context);
   const issues = await Promise.all(openStatuses.map(async (status) => {
     const rows = issueListSchema.parse(await lific([
-      "issue", "list", `--project=${binding.project.identifier}`, "--status", status, "--limit", String(issueLimit),
+      "issue", "list", `--project=${project.identifier}`, "--status", status, "--limit", String(issueLimit),
     ]));
     return rows.map(({ web_url, ...row }) => ({ ...row, url: web_url }));
   })).catch(() => {
@@ -120,4 +124,27 @@ export async function listOpenIssues(
     limited: openStatuses.filter((_, index) => issues[index].length >= issueLimit),
     limit: issueLimit,
   };
+}
+
+const issueDetailSchema = z.object({
+  identifier: z.string(),
+  project_id: z.number(),
+  description: z.string().nullable(),
+});
+
+export async function getIssueDetail(input: RpcInput<typeof issueDetailRpc>, context: PluginHandlerContext) {
+  const project = await requireProjectBinding(input, context);
+  if (!input.issueIdentifier.startsWith(`${project.identifier}-`)) {
+    throw new Error("This ticket is not in the linked Lific project.");
+  }
+  let issue;
+  try {
+    issue = issueDetailSchema.parse(await lific(["issue", "get", "--", input.issueIdentifier]));
+  } catch {
+    throw new Error("Could not load the ticket description from Lific.");
+  }
+  if (issue.project_id !== project.id || issue.identifier !== input.issueIdentifier) {
+    throw new Error("This ticket is not in the linked Lific project.");
+  }
+  return { description: issue.description ?? "" };
 }

@@ -20,6 +20,7 @@ export const linkedProjectsRpc = defineRpc({
   }),
 });
 
+export const lificFreshForMs = 60_000;
 export const openStatuses = ["active", "todo", "backlog"] as const;
 export const openIssueStatus = z.enum(openStatuses);
 
@@ -48,4 +49,16 @@ export const cachedIssuesRpc = defineRpc({
   name: "projects.cached-issues",
   input: openIssuesRpc.input,
   output: snapshotSchema(openIssuesRpc.output).nullable(),
+});
+
+export const issueDetailRpc = defineRpc({
+  name: "issues.description",
+  input: openIssuesRpc.input.extend({ issueIdentifier: z.string() }),
+  output: z.object({ description: z.string() }),
+});
+
+export const cachedIssueDetailRpc = defineRpc({
+  name: "issues.cached-description",
+  input: issueDetailRpc.input,
+  output: snapshotSchema(issueDetailRpc.output).nullable(),
 });

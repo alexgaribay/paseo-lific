@@ -1,26 +1,74 @@
-import type { RpcOutput } from "@getpaseo/plugin";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { ExternalLink, FlatList, ScrollView } from "@getpaseo/plugin/client/ui";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
-import { cachedIssuesRpc, cachedProjectsRpc, linkedProjectsRpc, openIssuesRpc, openStatuses } from "../shared/projects";
+import { Pressable, Text, View, type ViewStyle } from "react-native";
+import { cachedProjectsRpc, lificFreshForMs, linkedProjectsRpc, openStatuses } from "../shared/projects";
+import { useOpenIssues } from "./issues";
+import { TicketDetail, ticketScreenId } from "./ticket";
+import { freshness, IconButton, Notice, StatusIcon, statusLabel, touchTarget, type Issue } from "./ui";
 
-const statusLabel = { active: "In progress", todo: "To do", backlog: "Backlog" };
-const freshForMs = 60_000;
-type Issue = RpcOutput<typeof openIssuesRpc>["issues"][number];
+type Theme = PluginScreenProps["theme"];
 type TicketRow = Issue | { status: Issue["status"]; count: number };
+/** Narrowest screen that fits a ticket beside the list. */
+const splitWidth = 900;
+/** Web only: takes the covered list out of the tab order without losing its layout or scroll position. */
+const unfocusable = { visibility: "hidden" } as ViewStyle;
 
-export function LinkedProjects({ theme, host, layout }: PluginScreenProps) {
+function ProjectTab({ name, active, compact, theme: { colors, fontSize }, onPress }: {
+  name: string; active: boolean; compact: boolean; theme: Theme; onPress(): void;
+}) {
+  const [hovered, setHovered] = useState(false);
+  return (
+    <Pressable accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={onPress}
+      onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
+      style={{ minHeight: compact ? touchTarget : undefined, justifyContent: "center",
+        paddingVertical: 6, paddingHorizontal: 12, borderRadius: 6,
+        backgroundColor: active ? colors.surface2 : hovered ? colors.surface1 : "transparent" }}>
+      <Text style={{ color: active ? colors.foreground : colors.foregroundMuted, fontSize: fontSize?.base ?? 14, fontWeight: "500" }}>
+        {name}
+      </Text>
+    </Pressable>
+  );
+}
+
+function TicketItem({ issue, active, singleLine, compact, theme, onPress }: {
+  issue: Issue; active: boolean; singleLine: boolean; compact: boolean; theme: Theme; onPress(): void;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const { colors, fontSize } = theme;
+  return (
+    <Pressable accessibilityRole="button" accessibilityState={{ selected: active }}
+      accessibilityLabel={`View ${issue.identifier}: ${issue.title}, ${statusLabel[issue.status]}`}
+      onPress={onPress} onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
+      style={({ pressed }) => ({
+        flexDirection: "row", alignItems: "baseline", gap: 10,
+        minHeight: compact ? touchTarget : undefined, paddingVertical: compact ? 13 : 10, paddingHorizontal: 12, borderRadius: 6,
+        backgroundColor: active || pressed ? colors.surface2 : hovered ? colors.surface1 : "transparent",
+      })}>
+      <Text numberOfLines={1} style={{ minWidth: 72, color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 }}>
+        {issue.identifier}
+      </Text>
+      <Text numberOfLines={singleLine ? 1 : undefined}
+        style={{ flex: 1, color: colors.foreground, fontSize: fontSize?.base ?? 14 }}>
+        {issue.title}
+      </Text>
+    </Pressable>
+  );
+}
+
+export function LinkedProjects({ theme, host, layout, openScreen }: PluginScreenProps) {
   const list = useRpc(linkedProjectsRpc);
-  const listIssues = useRpc(openIssuesRpc);
   const readProjects = useRpc(cachedProjectsRpc);
-  const readIssues = useRpc(cachedIssuesRpc);
+  const [width, setWidth] = useState(0);
   const [selectedId, setSelectedId] = useState<string>();
+  const [selectedTicket, setSelectedTicket] = useState<{
+    hostId: string; projectId: string; identifier: string; issue: Issue;
+  }>();
   const projects = useQuery({
     queryKey: ["paseo-lific", "linked-projects", host.id],
     queryFn: () => list({}),
-    staleTime: freshForMs,
+    staleTime: lificFreshForMs,
     retry: false,
   });
   const cachedProjects = useQuery({
@@ -33,112 +81,128 @@ export function LinkedProjects({ theme, host, layout }: PluginScreenProps) {
   const unavailable = projectData?.unavailable;
   const selected = links?.find((link) => link.projectId === selectedId) ?? links?.[0];
   const selection = selected && { projectId: selected.projectId, identifier: selected.identifier };
-  const tickets = useQuery({
-    queryKey: ["paseo-lific", "open-issues", host.id, selection],
-    queryFn: selection ? () => listIssues(selection) : skipToken,
-    staleTime: freshForMs,
-    retry: false,
-  });
-  const cachedTickets = useQuery({
-    queryKey: ["paseo-lific", "cached-issues", host.id, selection],
-    queryFn: selection && !tickets.data ? () => readIssues(selection) : skipToken,
-    retry: false,
-  });
-  const ticketData = tickets.data ?? cachedTickets.data?.data;
-  const savedAt = tickets.data ? tickets.dataUpdatedAt : cachedTickets.data?.savedAt;
-  const { colors, fontSize } = theme;
-  const loading = projects.isFetching || tickets.isFetching;
-  const muted = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 };
-  const padding = layout.compact ? 16 : 24;
+  const { live: tickets, data: ticketData, updatedAt } = useOpenIssues(host.id, selection);
   const issues = ticketData?.issues;
-  const count = issues?.length;
   const limited = ticketData?.limited;
-  const statusColor = { active: colors.accent, todo: colors.statusWarning, backlog: colors.foregroundMuted };
-  const rows = useMemo(() => {
-    if (!issues?.length) return [];
+  const loading = projects.isFetching || tickets.isFetching;
+  const { rows, headers } = useMemo(() => {
     const byStatus: Record<Issue["status"], Issue[]> = { active: [], todo: [], backlog: [] };
-    for (const issue of issues) byStatus[issue.status].push(issue);
-    const grouped: TicketRow[] = [];
+    for (const issue of issues ?? []) byStatus[issue.status].push(issue);
+    const rows: TicketRow[] = [];
+    const headers: number[] = [];
     for (const status of openStatuses) {
       const group = byStatus[status];
-      if (group.length) grouped.push({ status, count: group.length }, ...group);
+      if (!group.length) continue;
+      headers.push(rows.length);
+      rows.push({ status, count: group.length }, ...group);
     }
-    return grouped;
+    return { rows, headers };
   }, [issues]);
 
+  const opened = selectedTicket && selectedTicket.hostId === host.id && selectedTicket.projectId === selected?.projectId
+    && selectedTicket.identifier === selected.identifier ? selectedTicket : undefined;
+  const openIssue = opened && (issues?.find((issue) => issue.identifier === opened.issue.identifier) ?? opened.issue);
+  const split = width >= splitWidth;
+  const covered = !!opened && !split;
+  const { colors, fontSize } = theme;
+  const muted = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 };
+  const padding = layout.compact ? 16 : 24;
+  const summary = [
+    issues && `${issues.length}${limited?.length ? "+" : ""} open`,
+    freshness(loading, updatedAt),
+  ].filter(Boolean).join(" · ");
+
   return (
-    <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0, padding, gap: 12 }}>
-      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 16 }}>
-        <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: fontSize?.xl ?? 20, fontWeight: "600" }}>
-          Open tickets
-        </Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Refresh Lific projects and tickets"
-          disabled={loading} onPress={() => {
-            void projects.refetch();
-            if (selected) void tickets.refetch();
-          }}>
-          <Text style={{ color: loading ? colors.foregroundMuted : colors.foreground }}>Refresh</Text>
-        </Pressable>
-      </View>
-      {!projectData && projects.isPending && <Text style={muted}>Checking repository bindings…</Text>}
-      {projects.isError && <Text style={muted}>{projectData
-        ? "Could not refresh linked projects. Showing the last saved list."
-        : "Could not load linked projects. Check Lific CLI authentication on this host."}</Text>}
-      {!!unavailable?.length && <Text style={muted}>Could not resolve: {unavailable.join(", ")}.</Text>}
-      {links?.length === 0 && !unavailable?.length && <Text style={muted}>No Paseo projects are linked to Lific on this host.</Text>}
-      {selected && (
-        <>
-          <ScrollView horizontal accessibilityLabel="Linked Lific projects" style={{ flexGrow: 0 }}
-            contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
-            {links?.map((link) => {
-              const active = link.projectId === selected.projectId;
-              return (
-                <Pressable key={link.projectId} accessibilityRole="button" accessibilityState={{ selected: active }}
-                  onPress={() => setSelectedId(link.projectId)}
-                  style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: colors.border,
-                    backgroundColor: active ? colors.surface2 : colors.surface0 }}>
-                  <Text style={{ color: colors.foreground, fontWeight: active ? "600" : "400" }}>{link.paseoName}</Text>
-                </Pressable>
-              );
-            })}
+    <View onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}
+      style={{ flex: 1, minHeight: 0, flexDirection: "row", backgroundColor: colors.surface0 }}>
+      {/* Stays mounted under an open ticket so the list keeps its scroll position. */}
+      <View aria-hidden={covered} importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
+        style={[{ flex: 2, minWidth: split ? 400 : 0, minHeight: 0, paddingTop: 12 }, covered && layout.platform === "web" && unfocusable]}>
+        {selected && (
+          <ScrollView horizontal accessibilityRole="tablist" accessibilityLabel="Linked Lific projects"
+            showsHorizontalScrollIndicator={layout.platform === "web"} style={{ flexGrow: 0 }}
+            contentContainerStyle={{ gap: 4, paddingHorizontal: padding - 12, paddingBottom: 4 }}>
+            {links?.map((link) => (
+              <ProjectTab key={link.projectId} name={link.paseoName} active={link.projectId === selected.projectId}
+                compact={layout.compact} theme={theme} onPress={() => {
+                  setSelectedId(link.projectId);
+                  if (link.projectId !== selected.projectId) setSelectedTicket(undefined);
+                }} />
+            ))}
           </ScrollView>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-            <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: fontSize?.lg ?? 18, fontWeight: "600" }}>
-              {selected.lificName}{count === undefined ? "" : ` · ${count}${limited?.length ? "+" : ""} open`}
+        )}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 12, paddingHorizontal: padding }}>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text accessibilityRole="header" numberOfLines={layout.compact ? undefined : 1}
+              style={{ color: colors.foreground, fontSize: fontSize?.xl ?? 20, fontWeight: "600" }}>
+              {selected?.lificName ?? "Open tickets"}
             </Text>
-            <ExternalLink href={selected.url}>Project overview</ExternalLink>
+            <Text numberOfLines={layout.compact ? undefined : 1} style={muted}>{summary}</Text>
           </View>
-          {ticketData && (!tickets.data || tickets.isError) && <Text style={muted}>
-            Showing saved tickets{savedAt ? ` · ${new Date(savedAt).toLocaleString()}` : ""}
-          </Text>}
-          {!!limited?.length && <Text style={muted}>Showing up to {ticketData?.limit} tickets each for {limited.map((status) => statusLabel[status]).join(", ")}. See the project overview for the rest.</Text>}
-          {tickets.isError && <Text accessibilityLiveRegion="polite" style={muted}>{tickets.error.message}</Text>}
-          <FlatList key={selected.projectId} style={{ flex: 1 }} data={rows}
+          {selected && <ExternalLink href={selected.url} accessibilityLabel={`Open ${selected.lificName} in Lific`}>Open in Lific</ExternalLink>}
+          <IconButton icon="RefreshCw" label="Refresh Lific projects and tickets" theme={theme} compact={layout.compact} disabled={loading}
+            onPress={() => {
+              void projects.refetch();
+              if (selected) void tickets.refetch();
+            }} />
+        </View>
+        <View style={{ paddingTop: 8, paddingHorizontal: padding, gap: 8 }}>
+          {projects.isError && !(projectData && tickets.isError) && <Notice theme={theme}>{projectData
+            ? "Could not refresh linked projects. Showing the last saved list."
+            : "Could not load linked projects. Check Lific CLI authentication on this host."}</Notice>}
+          {!!unavailable?.length && <Notice theme={theme}>{`Could not resolve: ${unavailable.join(", ")}.`}</Notice>}
+          {tickets.isError && <Notice theme={theme}>{ticketData
+            ? `${tickets.error.message} Showing saved tickets.` : tickets.error.message}</Notice>}
+          {!!limited?.length && <Text style={muted}>{`Showing up to ${ticketData?.limit} tickets each for ${limited.map((status) => statusLabel[status]).join(", ")}. Open the project in Lific for the rest.`}</Text>}
+          {links?.length === 0 && !unavailable?.length && (
+            <Text style={muted}>No Paseo projects are linked to Lific on this host. Run lific bind in a repository to link it.</Text>
+          )}
+        </View>
+        {selected && (
+          <FlatList key={selected.projectId} style={{ flex: 1 }} data={rows} stickyHeaderIndices={headers}
+            contentInsetAdjustmentBehavior="automatic"
+            contentContainerStyle={{ paddingHorizontal: padding - 12, paddingBottom: padding }}
+            extraData={[opened, split, theme]}
             keyExtractor={(row) => "count" in row ? `status:${row.status}` : row.identifier}
             ListEmptyComponent={ticketData || !tickets.isError ? (
-              <Text accessibilityLiveRegion="polite" style={muted}>
+              <Text accessibilityLiveRegion="polite" style={[muted, { paddingTop: 12, paddingHorizontal: 12 }]}>
                 {ticketData ? "No open tickets in this project." : "Loading open tickets…"}
               </Text>
             ) : null}
             renderItem={({ item }) => "count" in item ? (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8, paddingHorizontal: 12,
-                backgroundColor: colors.surface1, borderStartWidth: 4, borderStartColor: statusColor[item.status] }}>
-                <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14, fontWeight: "600" }}>
-                  {statusLabel[item.status]} <Text style={muted}>· {item.count}</Text>
-                </Text>
-              </View>
-            ) : (
-              <View style={{ flexDirection: "row", gap: 12, paddingVertical: 10, paddingHorizontal: 12,
-                borderBottomWidth: 1, borderBottomColor: colors.border }}>
-                <Text style={[muted, { width: layout.compact ? 78 : 96 }]}>{item.identifier}</Text>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <ExternalLink href={item.url} accessibilityLabel={`${item.identifier}: ${item.title}, ${statusLabel[item.status]}`}>
-                    <Text style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14 }}>{item.title}</Text>
-                  </ExternalLink>
+              // Opaque edge to edge: rows scroll underneath while this header is stuck.
+              // The 1px overlap hides a rounding seam above it on 1x displays.
+              <View style={{ marginTop: -1, paddingTop: 13, paddingBottom: 4, backgroundColor: colors.surface0 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8, paddingHorizontal: 12,
+                  borderRadius: 6, backgroundColor: colors.surface1 }}>
+                  <StatusIcon status={item.status} theme={theme} />
+                  <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14, fontWeight: "600" }}>
+                    {statusLabel[item.status]}
+                  </Text>
+                  <Text style={muted}>{item.count}</Text>
                 </View>
               </View>
+            ) : (
+              <TicketItem issue={item} active={item.identifier === opened?.issue.identifier} singleLine={split}
+                compact={layout.compact} theme={theme} onPress={() => {
+                  const { projectId, identifier } = selected;
+                  // Phones get a real screen, so the header's back button and the back gesture return here.
+                  if (layout.compact) {
+                    openScreen({ screenId: ticketScreenId, params: { projectId, project: identifier, ticket: item.identifier } });
+                  } else {
+                    setSelectedTicket({ hostId: host.id, projectId, identifier, issue: item });
+                  }
+                }} />
             )} />
-        </>
+        )}
+      </View>
+      {opened && openIssue && (
+        <View style={split
+          ? { flex: 3, minWidth: 0, borderStartWidth: 1, borderStartColor: colors.border }
+          : { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}>
+          <TicketDetail key={openIssue.identifier} theme={theme} host={host} layout={layout} projectId={opened.projectId}
+            identifier={opened.identifier} issue={openIssue} placement={split ? "beside" : "over"} onClose={() => setSelectedTicket(undefined)} />
+        </View>
       )}
     </View>
   );
