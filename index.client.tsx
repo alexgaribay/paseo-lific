@@ -4,6 +4,7 @@ import svg from "./client/lific.svg";
 import { LinkedProjects } from "./client/projects";
 import { ProjectOrder } from "./client/project-order";
 import { projectOrderSettings } from "./shared/project-order";
+import { ticketAttachments } from "./shared/ticket-attachments";
 import { TicketScreen, ticketScreenId } from "./client/ticket";
 
 const screenId = "linked-projects";
@@ -17,6 +18,7 @@ function LificItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
 
 export default function contribute(client: PluginClientContext) {
   const settingsId = projectOrderSettings.id;
+  const removeAttachmentSource = client.addAttachmentSource(ticketAttachments);
   const removeSettings = client.addSettingsScreen({
     id: settingsId, title: "Projects", icon: "SlidersHorizontal", Component: ProjectOrder,
   });
@@ -33,5 +35,6 @@ export default function contribute(client: PluginClientContext) {
     removeTicketScreen();
     removeScreen();
     removeSettings();
+    removeAttachmentSource();
   };
 }

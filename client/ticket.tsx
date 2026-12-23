@@ -1,11 +1,11 @@
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { ExternalLink, Markdown, ScrollView } from "@getpaseo/plugin/client/ui";
-import { skipToken, useQuery } from "@tanstack/react-query";
+import { copyText, ExternalLink, Icon, Markdown, ScrollView } from "@getpaseo/plugin/client/ui";
+import { skipToken, useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { cachedIssueDetailRpc, issueDetailRpc, lificFreshForMs } from "../shared/projects";
 import { useOpenIssues } from "./issues";
-import { freshness, IconButton, Notice, StatusIcon, statusLabel, type Issue } from "./ui";
+import { freshness, IconButton, Notice, StatusIcon, statusLabel, touchTarget, type Issue } from "./ui";
 
 export const ticketScreenId = "ticket";
 
@@ -59,6 +59,7 @@ export function TicketDetail({ theme, host, layout, projectId, identifier, issue
     retry: false,
   });
   const detail = live.data ?? cached.data?.data;
+  const copy = useMutation({ mutationFn: () => copyText(issue.identifier) });
   const updatedAt = live.data ? live.dataUpdatedAt : cached.data?.savedAt;
   const { colors, fontSize } = theme;
   const muted = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 };
@@ -102,6 +103,21 @@ export function TicketDetail({ theme, host, layout, projectId, identifier, issue
                 {actions}
               </View>
             )}
+          </View>
+          <View style={{ gap: 4 }}>
+            <Pressable accessibilityRole="button" disabled={copy.isPending} onPress={() => copy.mutate()}
+              style={({ pressed }) => ({
+                alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 8,
+                minHeight: compact ? touchTarget : 32, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 6,
+                backgroundColor: pressed ? colors.surface2 : colors.surface1,
+              })}>
+              <Icon name={copy.isSuccess ? "Check" : "Copy"} size={16} color={colors.accent} />
+              <Text accessibilityLiveRegion="polite" style={{ color: colors.foreground, fontSize: fontSize?.base ?? 14 }}>
+                {copy.isSuccess ? "Ticket ID copied" : "Copy ticket ID"}
+              </Text>
+            </Pressable>
+            <Text style={muted}>In New workspace, choose Attach → Lific ticket and paste the ID.</Text>
+            {copy.isError && <Notice theme={theme}>{`Could not copy the ticket ID. Search for ${issue.identifier} instead.`}</Notice>}
           </View>
           {live.isError && <Notice theme={theme}>
             {detail ? "Could not refresh this description. Showing the saved copy." : live.error.message}

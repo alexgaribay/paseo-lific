@@ -2,7 +2,9 @@ import { homedir } from "node:os";
 import type { RpcInput } from "@getpaseo/plugin";
 import { execCommand, type PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { openIssueStatus, openStatuses, type issueDetailRpc, type openIssuesRpc } from "../shared/projects";
+import { issueDetailRpc, openIssueStatus, openIssuesRpc, openStatuses } from "../shared/projects";
+import type { searchTicketAttachmentsRpc } from "../shared/ticket-attachments";
+import { hostCache, issueDetailKey, issueKey, readCachedProjects, type LocalCache } from "./cache";
 
 const bindingSchema = z.discriminatedUnion("resolution", [
   z.object({ resolution: z.literal("one"), project: z.object({ id: z.number(), identifier: z.string() }) }),
@@ -147,4 +149,94 @@ export async function getIssueDetail(input: RpcInput<typeof issueDetailRpc>, con
     throw new Error("This ticket is not in the linked Lific project.");
   }
   return { description: issue.description ?? "" };
+}
+
+const searchResultsSchema = z.array(z.object({
+  result_type: z.string(),
+  identifier: z.string().nullish(),
+}));
+const attachmentIssueSchema = issueDetailSchema.extend({
+  title: z.string(),
+  web_url: z.httpUrl(),
+});
+
+const attachmentLimit = 8;
+
+function ticketAttachment({ identifier, title, url }: { identifier: string; title: string; url: string }, description: string) {
+  return {
+    id: url, identifier, title, url, resourceType: "issue",
+    text: [`${identifier}: ${title}`, url, description].filter(Boolean).join("\n\n"),
+  };
+}
+
+async function readAttachmentIssue(identifier: string) {
+  try {
+    const { web_url, description, title, identifier: issueIdentifier } =
+      attachmentIssueSchema.parse(await lific(["issue", "get", "--", identifier]));
+    return { url: web_url, description: description ?? "", title, identifier: issueIdentifier };
+  } catch (error) {
+    if (error instanceof Error && "stderr" in error && typeof error.stderr === "string"
+      && error.stderr.includes("(404 Not Found)")) return null;
+    throw error;
+  }
+}
+
+async function searchCachedAttachments(cache: LocalCache, context: PluginHandlerContext, term: string, exact: boolean) {
+  const projects = (await readCachedProjects(cache, context))?.data.links ?? [];
+  const query = term.toLowerCase();
+  const words = query.split(/\s+/);
+  const links = exact ? projects.filter(({ identifier }) => identifier.toLowerCase() === query.slice(0, query.lastIndexOf("-"))) : projects;
+  const lists = await Promise.all(links.map(async (link) => ({
+    link,
+    issues: (await cache.read(issueKey(link), openIssuesRpc.output))?.data.issues ?? [],
+  })));
+  const matches = new Map<string, { link: typeof links[number]; issue: typeof lists[number]["issues"][number] }>();
+  for (const { link, issues } of lists) {
+    for (const issue of issues) {
+      if (matches.size === attachmentLimit) break;
+      if (matches.has(issue.url)) continue;
+      const identifier = issue.identifier.toLowerCase();
+      const title = issue.title.toLowerCase();
+      if (exact ? identifier !== query : !words.every((word) => identifier.includes(word) || title.includes(word))) continue;
+      matches.set(issue.url, { link, issue });
+    }
+  }
+  const resolved = await Promise.allSettled(Array.from(matches.values(), async ({ link, issue }) => {
+    const key = issueDetailKey({ ...link, issueIdentifier: issue.identifier });
+    const cached = await cache.read(key, issueDetailRpc.output);
+    if (cached) return ticketAttachment(issue, cached.data.description);
+    const fetched = await readAttachmentIssue(issue.identifier);
+    if (!fetched || fetched.url !== issue.url || fetched.identifier !== issue.identifier) return null;
+    await cache.write(key, { description: fetched.description });
+    return ticketAttachment(fetched, fetched.description);
+  }));
+  return resolved.flatMap((result) => result.status === "fulfilled" && result.value ? [result.value] : []);
+}
+
+export async function searchTicketAttachments({ query }: RpcInput<typeof searchTicketAttachmentsRpc>, context: PluginHandlerContext) {
+  const term = query.trim();
+  if (!term) return { items: [] };
+  const exact = /^[a-z][a-z0-9_-]*-\d+$/i.test(term);
+  try {
+    const cache = await hostCache(context);
+    if (cache) {
+      const items = await searchCachedAttachments(cache, context, term, exact);
+      if (items.length) return { items };
+    }
+    if (exact) {
+      const issue = await readAttachmentIssue(term);
+      return { items: issue ? [ticketAttachment(issue, issue.description)] : [] };
+    }
+    const results = searchResultsSchema.parse(await lific(["search", "--limit", "40", "--", term]));
+    const ids = new Set<string>();
+    for (const result of results) {
+      if (result.result_type !== "issue" || !result.identifier) continue;
+      ids.add(result.identifier);
+      if (ids.size === attachmentLimit) break;
+    }
+    const issues = await Promise.all(Array.from(ids, readAttachmentIssue));
+    return { items: issues.flatMap((issue) => issue ? [ticketAttachment(issue, issue.description)] : []) };
+  } catch {
+    throw new Error("Could not search Lific tickets. Check Lific CLI authentication on this host.");
+  }
 }

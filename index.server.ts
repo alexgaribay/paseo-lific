@@ -1,26 +1,16 @@
-import type { RpcInput } from "@getpaseo/plugin";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { hostCache } from "./server/cache";
+import { hostCache, issueDetailKey, issueKey, projectKey, readCachedProjects } from "./server/cache";
 import { projectOrderSettings } from "./shared/project-order";
-import { getIssueDetail, listLinkedProjects, listOpenIssues } from "./server/projects";
+import { getIssueDetail, listLinkedProjects, listOpenIssues, searchTicketAttachments } from "./server/projects";
 import { cachedIssueDetailRpc, cachedIssuesRpc, cachedProjectsRpc, issueDetailRpc, linkedProjectsRpc, openIssuesRpc } from "./shared/projects";
-
-const projectKey = "linked-projects";
-const issueKey = ({ projectId, identifier }: RpcInput<typeof openIssuesRpc>) =>
-  JSON.stringify([projectId, identifier]);
-const issueDetailKey = ({ projectId, identifier, issueIdentifier }: RpcInput<typeof issueDetailRpc>) =>
-  JSON.stringify([projectId, identifier, issueIdentifier]);
+import { searchTicketAttachmentsRpc } from "./shared/ticket-attachments";
 
 export default function contribute(server: PluginServerContext) {
   server.registerSettings(projectOrderSettings);
+  server.handle(searchTicketAttachmentsRpc, searchTicketAttachments);
   server.handle(cachedProjectsRpc, async (_, context) => {
     const cache = await hostCache(context);
-    const snapshot = await cache?.read(projectKey, linkedProjectsRpc.output);
-    if (!snapshot) return null;
-    const { projects } = await context.paseo.projects.list();
-    const registered = new Set(projects.filter((project) => project.projectKind === "git").map((project) => project.projectId));
-    snapshot.data.links = snapshot.data.links.filter((link) => registered.has(link.projectId));
-    return snapshot;
+    return cache ? readCachedProjects(cache, context) : null;
   });
   server.handle(cachedIssuesRpc, async (input, context) => {
     const cache = await hostCache(context);

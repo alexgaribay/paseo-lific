@@ -2,9 +2,16 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { RpcInput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { snapshotSchema } from "../shared/projects";
+import { linkedProjectsRpc, snapshotSchema, type issueDetailRpc, type openIssuesRpc } from "../shared/projects";
+
+export const projectKey = "linked-projects";
+export const issueKey = ({ projectId, identifier }: RpcInput<typeof openIssuesRpc>) =>
+  JSON.stringify([projectId, identifier]);
+export const issueDetailKey = ({ projectId, identifier, issueIdentifier }: RpcInput<typeof issueDetailRpc>) =>
+  JSON.stringify([projectId, identifier, issueIdentifier]);
 
 const maxAgeMs = 24 * 60 * 60 * 1000;
 const cacheHome = process.env.XDG_CACHE_HOME || (process.platform === "darwin"
@@ -40,6 +47,15 @@ export class LocalCache {
   private path(key: string) {
     return join(this.directory, `snapshot-${encodeURIComponent(key)}.json`);
   }
+}
+
+export async function readCachedProjects(cache: LocalCache, { paseo }: PluginHandlerContext) {
+  const snapshot = await cache.read(projectKey, linkedProjectsRpc.output);
+  if (!snapshot) return null;
+  const { projects } = await paseo.projects.list();
+  const registered = new Set(projects.filter((project) => project.projectKind === "git").map((project) => project.projectId));
+  snapshot.data.links = snapshot.data.links.filter((link) => registered.has(link.projectId));
+  return snapshot;
 }
 
 export async function hostCache({ paseo }: PluginHandlerContext) {
