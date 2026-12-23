@@ -4,6 +4,7 @@ import svg from "./client/lific.svg";
 import { LinkedProjects } from "./client/projects";
 import { ProjectOrder } from "./client/project-order";
 import { projectOrderSettings } from "./shared/project-order";
+import { lificBackgroundRefreshMs, refreshTicketCacheRpc } from "./shared/projects";
 import { ticketAttachments } from "./shared/ticket-attachments";
 import { TicketScreen, ticketScreenId } from "./client/ticket";
 
@@ -30,7 +31,21 @@ export default function contribute(client: PluginClientContext) {
     id: ticketScreenId, title: ({ ticket }) => ticket || "Lific ticket", Component: TicketScreen,
   });
   const removeItem = client.addSidebarHeaderItem({ id: screenId, title: "Lific", Component: LificItem });
+  let stopped = false;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  async function refresh() {
+    try {
+      await client.rpc(refreshTicketCacheRpc, {});
+    } catch {
+      // An offline host can recover on the next tick or reconnect.
+    } finally {
+      if (!stopped) refreshTimer = setTimeout(refresh, lificBackgroundRefreshMs);
+    }
+  }
+  void refresh();
   return () => {
+    stopped = true;
+    clearTimeout(refreshTimer);
     removeItem();
     removeTicketScreen();
     removeScreen();

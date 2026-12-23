@@ -21,6 +21,12 @@ export const linkedProjectsRpc = defineRpc({
 });
 
 export const lificFreshForMs = 60_000;
+export const lificBackgroundRefreshMs = 5 * 60_000;
+export const refreshTicketCacheRpc = defineRpc({
+  name: "projects.refresh-ticket-cache",
+  input: z.object({}),
+  output: z.object({}),
+});
 export const openStatuses = ["active", "todo", "backlog"] as const;
 export const openIssueStatus = z.enum(openStatuses);
 

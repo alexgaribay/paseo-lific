@@ -4,7 +4,7 @@ import { execCommand, type PluginHandlerContext } from "@getpaseo/plugin/server"
 import { z } from "zod";
 import { issueDetailRpc, openIssueStatus, openIssuesRpc, openStatuses } from "../shared/projects";
 import type { searchTicketAttachmentsRpc } from "../shared/ticket-attachments";
-import { hostCache, issueDetailKey, issueKey, readCachedProjects, type LocalCache } from "./cache";
+import { hostCache, issueDetailKey, issueKey, projectKey, readCachedProjects, type LocalCache } from "./cache";
 
 const bindingSchema = z.discriminatedUnion("resolution", [
   z.object({ resolution: z.literal("one"), project: z.object({ id: z.number(), identifier: z.string() }) }),
@@ -110,11 +110,10 @@ async function requireProjectBinding(
   return binding.project;
 }
 
-export async function listOpenIssues(input: RpcInput<typeof openIssuesRpc>, context: PluginHandlerContext) {
-  const project = await requireProjectBinding(input, context);
+async function loadOpenIssues(identifier: string) {
   const issues = await Promise.all(openStatuses.map(async (status) => {
     const rows = issueListSchema.parse(await lific([
-      "issue", "list", `--project=${project.identifier}`, "--status", status, "--limit", String(issueLimit),
+      "issue", "list", `--project=${identifier}`, "--status", status, "--limit", String(issueLimit),
     ]));
     return rows.map(({ web_url, ...row }) => ({ ...row, url: web_url }));
   })).catch(() => {
@@ -126,6 +125,40 @@ export async function listOpenIssues(input: RpcInput<typeof openIssuesRpc>, cont
     limited: openStatuses.filter((_, index) => issues[index].length >= issueLimit),
     limit: issueLimit,
   };
+}
+
+export async function listOpenIssues(input: RpcInput<typeof openIssuesRpc>, context: PluginHandlerContext) {
+  const project = await requireProjectBinding(input, context);
+  return loadOpenIssues(project.identifier);
+}
+
+export async function refreshTicketCache(context: PluginHandlerContext) {
+  const cache = await hostCache(context);
+  if (!cache) throw new Error("Could not open the Lific cache for this host.");
+
+  const projects = await listLinkedProjects({}, context);
+  await cache.write(projectKey, projects);
+
+  const byLificProject = new Map<string, typeof projects.links>();
+  for (const link of projects.links) {
+    const links = byLificProject.get(link.identifier);
+    if (links) links.push(link);
+    else byLificProject.set(link.identifier, [link]);
+  }
+  const groups = Array.from(byLificProject.entries());
+  let failed = 0;
+  for (let start = 0; start < groups.length; start += 2) {
+    await Promise.all(groups.slice(start, start + 2).map(async ([identifier, links]) => {
+      try {
+        const issues = await loadOpenIssues(identifier);
+        await Promise.all(links.map((link) => cache.write(issueKey(link), issues)));
+      } catch {
+        // Leave this project's last successful snapshot available.
+        failed++;
+      }
+    }));
+  }
+  if (failed) console.warn(`Could not refresh open Lific tickets for ${failed} project(s).`);
 }
 
 const issueDetailSchema = z.object({

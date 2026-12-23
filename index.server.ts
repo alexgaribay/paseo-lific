@@ -1,13 +1,25 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { hostCache, issueDetailKey, issueKey, projectKey, readCachedProjects } from "./server/cache";
 import { projectOrderSettings } from "./shared/project-order";
-import { getIssueDetail, listLinkedProjects, listOpenIssues, searchTicketAttachments } from "./server/projects";
-import { cachedIssueDetailRpc, cachedIssuesRpc, cachedProjectsRpc, issueDetailRpc, linkedProjectsRpc, openIssuesRpc } from "./shared/projects";
+import { getIssueDetail, listLinkedProjects, listOpenIssues, refreshTicketCache, searchTicketAttachments } from "./server/projects";
+import { cachedIssueDetailRpc, cachedIssuesRpc, cachedProjectsRpc, issueDetailRpc, lificBackgroundRefreshMs, linkedProjectsRpc, openIssuesRpc, refreshTicketCacheRpc } from "./shared/projects";
 import { searchTicketAttachmentsRpc } from "./shared/ticket-attachments";
 
 export default function contribute(server: PluginServerContext) {
   server.registerSettings(projectOrderSettings);
   server.handle(searchTicketAttachmentsRpc, searchTicketAttachments);
+  let nextRefresh = 0;
+  let refreshing: Promise<void> | undefined;
+  server.handle(refreshTicketCacheRpc, async (_, context) => {
+    if (!refreshing && Date.now() >= nextRefresh) {
+      nextRefresh = Date.now() + lificBackgroundRefreshMs;
+      refreshing = refreshTicketCache(context)
+        .catch(() => { console.warn("Could not run the background Lific cache refresh."); })
+        .finally(() => { refreshing = undefined; });
+    }
+    await refreshing;
+    return {};
+  });
   server.handle(cachedProjectsRpc, async (_, context) => {
     const cache = await hostCache(context);
     return cache ? readCachedProjects(cache, context) : null;
