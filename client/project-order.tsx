@@ -1,15 +1,22 @@
 import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { SettingsAction, SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { Icon, SettingsAction, SettingsCard, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Text, View } from "react-native";
+import { AccessibilityInfo, Text, View, type ViewProps } from "react-native";
 import { orderProjects, projectOrderSettings } from "../shared/project-order";
 import { useLinkedProjects } from "./linked-projects";
 import { IconButton, Notice } from "./ui";
 
+interface Outcome {
+  text: string;
+  movedId?: string;
+  reset?: boolean;
+}
+
 export function ProjectOrder({ host, theme, layout }: PluginSurfaceProps) {
   const settings = useSettings(projectOrderSettings);
   const { live, data } = useLinkedProjects(host.id);
-  const [outcome, setOutcome] = useState<{ movedId?: string; text: string }>();
+  const [outcome, setOutcome] = useState<Outcome>();
+  const [attemptedId, setAttemptedId] = useState<string>();
   const { colors, fontSize } = theme;
   const muted = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 };
   const ready = settings.status === "ready";
@@ -17,21 +24,35 @@ export function ProjectOrder({ host, theme, layout }: PluginSurfaceProps) {
   const unavailable = data?.unavailable;
   const hidden = new Set(ready ? settings.values.hiddenProjectIds : []);
   const count = links?.length ?? 0;
+  const tabs = links?.filter((link) => !hidden.has(link.projectId)).map((link) => link.projectId) ?? [];
+  const customOrder = ready && settings.values.projectIds.length > 0;
   const movedIndex = outcome?.movedId ? links?.findIndex((link) => link.projectId === outcome.movedId) : undefined;
+  const wasReset = outcome?.reset;
 
-  // At either end the arrow just pressed is disabled, which drops keyboard focus on web. The row takes it, not the
-  // opposite arrow, so one press too many does not move the project back.
-  const movedRow = useRef<View>(null);
+  // The button just pressed is disabled when a project reaches either end and after a reset, which drops keyboard focus
+  // on web. Its row takes focus, not the opposite arrow, so one press too many does not move the project back.
+  const landing = useRef<View>(null);
+  const [ringed, setRinged] = useState(false);
   useEffect(() => {
-    if (layout.platform === "web" && (movedIndex === 0 || movedIndex === count - 1)) movedRow.current?.focus();
-  }, [movedIndex, count, layout.platform]);
+    const node = landing.current as { focus(): void; matches(selector: string): boolean } | null;
+    if (layout.platform !== "web" || !node || !(wasReset || movedIndex === 0 || movedIndex === count - 1)) return;
+    node.focus();
+    setRinged(node.matches(":focus-visible"));
+  }, [movedIndex, count, wasReset, layout.platform]);
+  // React Native Web hides Paseo's focus ring on a view that only code can focus. A row's ring is inset, because its card
+  // clips; the reset ring goes around its card, which would cover it.
+  const landingProps: ViewProps & { ref: typeof landing } = {
+    ref: landing, tabIndex: -1, onBlur: () => setRinged(false),
+    style: ringed && { outlineStyle: "solid", outlineWidth: 2, outlineOffset: wasReset ? 2 : -2, outlineColor: colors.accent, borderRadius: 8 },
+  };
 
-  async function report(saved: Promise<boolean>, result: { movedId?: string; text: string }) {
+  async function report(saved: Promise<boolean>, result: Outcome, projectId?: string) {
     setOutcome(undefined);
+    setAttemptedId(projectId);
     const ok = await saved;
     if (ok) setOutcome(result);
     // iOS has no live regions, so VoiceOver needs telling.
-    if (layout.platform === "ios") AccessibilityInfo.announceForAccessibility(ok ? result.text : "Project order not saved");
+    if (layout.platform === "ios") AccessibilityInfo.announceForAccessibility(ok ? result.text : "Change not saved");
   }
 
   function move(from: number, to: number) {
@@ -39,15 +60,17 @@ export function ProjectOrder({ host, theme, layout }: PluginSurfaceProps) {
     if (settings.status !== "ready" || settings.saving || !links) return;
     const movedId = links[from].projectId;
     const ids = links.map((link) => link.projectId);
-    const visibleIds = new Set(ids);
+    const listed = new Set(ids);
     ids.splice(to, 0, ...ids.splice(from, 1));
     // Keep saved slots for projects missing from this lookup.
     let slot = 0;
-    const projectIds = settings.values.projectIds.map((id) => visibleIds.has(id) ? ids[slot++] : id);
+    const projectIds = settings.values.projectIds.map((id) => listed.has(id) ? ids[slot++] : id);
     projectIds.push(...ids.slice(slot));
-    void report(settings.save({ ...settings.values, projectIds }, settings.revision), {
-      movedId, text: `Moved to ${to + 1} of ${ids.length}`,
-    });
+    // Passing a hidden project moves the row but not its tab.
+    const tab = ids.filter((id) => !hidden.has(id)).indexOf(movedId);
+    const text = tab < 0 ? "Moved, still hidden"
+      : `${tab === tabs.indexOf(movedId) ? "Moved, still" : "Moved to"} tab ${tab + 1} of ${tabs.length}`;
+    void report(settings.save({ ...settings.values, projectIds }, settings.revision), { movedId, text }, movedId);
   }
 
   function reset() {
@@ -55,59 +78,58 @@ export function ProjectOrder({ host, theme, layout }: PluginSurfaceProps) {
     const saved = settings.status === "ready"
       ? settings.save({ ...settings.values, projectIds: [] }, settings.revision)
       : settings.reset();
-    void report(saved, { text: "Alphabetical order restored" });
+    void report(saved, { text: "Alphabetical order restored", reset: true });
   }
 
-  function setVisible(projectId: string, visible: boolean, name: string) {
+  function setVisible(projectId: string, visible: boolean) {
     if (settings.status !== "ready" || settings.saving || hidden.has(projectId) !== visible) return;
     const hiddenProjectIds = visible
       ? settings.values.hiddenProjectIds.filter((id) => id !== projectId)
       : [...settings.values.hiddenProjectIds, projectId];
     void report(settings.save({ ...settings.values, hiddenProjectIds }, settings.revision), {
-      text: visible ? `${name} is visible` : `${name} is hidden`,
-    });
+      text: `${visible ? "Project shown" : "Project hidden"}, ${tabs.length + (visible ? 1 : -1)} of ${count} shown`,
+    }, projectId);
   }
 
-  let message: string | undefined;
-  if (settings.status === "loading") message = "Loading project order…";
-  else if (ready && !data && !live.isError) message = "Loading linked projects…";
-  else if (links && links.length < 2 && !unavailable?.length) {
-    message = links.length
-      ? `${links[0].paseoName} is the only linked project. You can change its visibility below.`
-      : "No Paseo projects are linked to Lific on this host. Run lific bind in a repository to link it.";
+  // React Native Web toggles a switch with Enter only, and Space must not scroll.
+  function toggleWithSpace(event: { key: string; repeat?: boolean; preventDefault(): void }, projectId: string) {
+    if (event.key !== " ") return;
+    event.preventDefault();
+    if (!event.repeat) setVisible(projectId, hidden.has(projectId));
   }
 
-  const ordering = (
-    <SettingsSection title="Project order"
-      info="Sets the order of the project tabs in Lific on this host. The first visible project opens by default. Newly linked projects are added to the end."
+  const loading = settings.status === "loading" || (ready && !data && !live.isError);
+  const failure = settings.saveError && (
+    <SettingsAction label="Change not saved" error={settings.saveError} actionLabel="Reload"
+      disabled={settings.saving} onPress={() => { void settings.reload(); }} />
+  );
+  const failedRow = failure && links?.some((link) => link.projectId === attemptedId) ? attemptedId : undefined;
+
+  return (
+    <SettingsSection title="Project tabs"
+      info="Lific shows a tab for each project that is turned on, in this order, and opens the first one. A project you turn off stays linked and keeps its place. Newly linked projects join at the end. Applies to this host."
       trailing={(
         // Paseo's trailing slot has no height of its own, so text that can shrink disappears.
-        <Text accessibilityLiveRegion="polite" numberOfLines={1} style={[muted, { flexShrink: 0 }]}>
-          {settings.saving ? "Saving…" : outcome?.text}
+        <Text accessibilityLiveRegion="polite" numberOfLines={1} style={[muted, { flexShrink: 0, marginEnd: 4 }]}>
+          {settings.saving ? "Saving…" : failure ? "Change not saved" : outcome?.text ?? (count ? `${tabs.length} of ${count} shown` : "")}
         </Text>
       )}>
-      {settings.saveError && (
+      {settings.status === "error" && !failure && (
         <SettingsCard>
-          <SettingsAction label="Project preferences not saved" error={settings.saveError} actionLabel="Reload"
-            disabled={settings.saving} onPress={() => { void settings.reload(); }} />
-        </SettingsCard>
-      )}
-      {settings.status === "error" && !settings.saveError && (
-        <SettingsCard>
-          <SettingsAction label="Could not load the project order" error={settings.error} actionLabel="Retry"
+          <SettingsAction label="Could not load project settings" error={settings.error} actionLabel="Retry"
             onPress={() => { void settings.reload(); }} />
         </SettingsCard>
       )}
       {settings.status === "invalid" && (
         <SettingsCard>
-          <SettingsAction label="Saved project order is not valid" hint="Reset restores alphabetical order"
+          <SettingsAction label="Saved project settings are not valid" hint="Reset shows every project in alphabetical order"
             error={settings.error} actionLabel="Reset" disabled={settings.saving} onPress={reset} />
         </SettingsCard>
       )}
       {live.isError && (
         <SettingsCard>
           <SettingsAction label={data ? "Could not refresh linked projects" : "Could not load linked projects"}
-            hint={data ? "Showing the last saved list." : "Check Lific CLI authentication on this host."}
+            hint={data ? "Showing the last saved list" : "Check Lific CLI authentication on this host"}
             actionLabel={live.isFetching ? "Retrying…" : "Retry"} disabled={live.isFetching}
             onPress={() => { void live.refetch(); }} />
         </SettingsCard>
@@ -115,62 +137,73 @@ export function ProjectOrder({ host, theme, layout }: PluginSurfaceProps) {
       {!!unavailable?.length && (
         <Notice theme={theme}>{`Could not resolve: ${unavailable.join(", ")}. Any saved position is kept.`}</Notice>
       )}
-      {message && (
+      {loading && (
         <SettingsCard>
-          <Text accessibilityLiveRegion="polite" style={[muted, { padding: 16 }]}>{message}</Text>
+          <Text accessibilityLiveRegion="polite" style={[muted, { padding: 16 }]}>Loading projects…</Text>
         </SettingsCard>
       )}
-      {links && links.length > 1 && (
+      {links?.length === 0 && !unavailable?.length && !live.isError && (
+        <SettingsCard>
+          <SettingsAction label="No linked projects" hint="Run lific bind in a project on this host, then check again"
+            actionLabel={live.isFetching ? "Checking…" : "Check again"} disabled={live.isFetching}
+            onPress={() => { void live.refetch(); }} />
+        </SettingsCard>
+      )}
+      {!!links?.length && (
         <SettingsCard>
           {links.map((link, index) => {
-            const button = { theme, compact: layout.compact, raised: true };
+            const { projectId, paseoName: name } = link;
+            const tab = tabs.indexOf(projectId);
             const moved = index === movedIndex;
+            const button = { theme, compact: layout.compact, raised: true };
+            const arrows = count > 1 && (
+              // Lines the last arrow up with the card's edge, not its larger tap target.
+              <View style={{ flexDirection: "row", justifyContent: "flex-end", marginEnd: layout.compact ? 4 : 8 }}>
+                <IconButton {...button} icon="ArrowUpToLine" label={`Move ${name} to first`}
+                  disabled={index === 0} onPress={() => move(index, 0)} />
+                <IconButton {...button} icon="ArrowUp" label={`Move ${name} up`}
+                  disabled={index === 0} onPress={() => move(index, index - 1)} />
+                <IconButton {...button} icon="ArrowDown" label={`Move ${name} down`}
+                  disabled={index === count - 1} onPress={() => move(index, index + 1)} />
+              </View>
+            );
             return (
-              <View key={link.projectId} ref={moved ? movedRow : undefined} tabIndex={moved ? -1 : undefined}
-                style={{ backgroundColor: moved ? colors.surface2 : "transparent" }}>
-                <SettingsRow label={link.paseoName} hint={link.identifier}>
-                  {/* Lines the last arrow up with the row's edge, not its larger tap target. */}
-                  <View style={{ flexDirection: "row", marginEnd: layout.compact ? -12 : -8 }}>
-                    <IconButton {...button} icon="ArrowUpToLine" label={`Move ${link.paseoName} to first`}
-                      disabled={index === 0} onPress={() => move(index, 0)} />
-                    <IconButton {...button} icon="ArrowUp" label={`Move ${link.paseoName} up`}
-                      disabled={index === 0} onPress={() => move(index, index - 1)} />
-                    <IconButton {...button} icon="ArrowDown" label={`Move ${link.paseoName} down`}
-                      disabled={index === links.length - 1} onPress={() => move(index, index + 1)} />
+              <View key={projectId} {...(moved ? landingProps : undefined)}
+                style={[{ backgroundColor: moved ? colors.surface2 : "transparent" }, moved && landingProps.style]}>
+                <View style={{ flexDirection: "row", alignItems: "center" }}>
+                  <View style={{ minWidth: 16, marginStart: 16, alignItems: "center" }}>
+                    {tab < 0
+                      ? <Icon name="EyeOff" size={16} color={colors.foregroundMuted} />
+                      : <Text accessibilityLabel={`Tab ${tab + 1}`} style={muted}>{tab + 1}</Text>}
                   </View>
-                </SettingsRow>
+                  <View style={{ flex: 1, minWidth: 0 }} {...(layout.platform === "web" ? {
+                    onKeyDown: (event: Parameters<typeof toggleWithSpace>[0]) => toggleWithSpace(event, projectId),
+                  } : undefined)}>
+                    <SettingsSwitch label={name} hint={`${link.identifier}${tab < 0 ? " · Hidden" : tab === 0 ? " · Opens first" : ""}`}
+                      value={tab >= 0} onValueChange={(visible) => setVisible(projectId, visible)} />
+                  </View>
+                  {!layout.compact && arrows}
+                </View>
+                {/* A phone has no room for the arrows beside the name. */}
+                {layout.compact && arrows && <View style={{ marginTop: -12, paddingBottom: 4 }}>{arrows}</View>}
+                {failedRow === projectId && <View style={{ marginStart: 32 }}>{failure}</View>}
               </View>
             );
           })}
         </SettingsCard>
       )}
-      {settings.status === "ready" && !!links && links.length > 1 && (
-        <SettingsCard>
-          <SettingsAction label="Default order" hint="Alphabetical by project name" actionLabel="Reset"
-            disabled={!settings.values.projectIds.length} onPress={reset} />
-        </SettingsCard>
+      {failure && !failedRow && <SettingsCard>{failure}</SettingsCard>}
+      {count > 0 && !tabs.length && (
+        <Notice theme={theme}>Every project is hidden, so Lific has no tabs to show. Turn a project on to bring its tab back.</Notice>
+      )}
+      {count > 1 && (
+        <View {...(wasReset ? landingProps : undefined)}>
+          <SettingsCard>
+            <SettingsAction label="Alphabetical order" actionLabel="Reset" disabled={!customOrder} onPress={reset}
+              hint={customOrder ? "Replaces your order. Hidden projects stay hidden." : "In use. Move a project to set your own order."} />
+          </SettingsCard>
+        </View>
       )}
     </SettingsSection>
-  );
-  return (
-    <>
-      {ordering}
-      {!!links?.length && (
-        <SettingsSection title="Project visibility"
-          info="Hidden projects stay linked and keep their place in the order. Turn a project back on to restore its tab on this host.">
-          <SettingsCard>
-            {links.map((link) => (
-              <SettingsSwitch key={link.projectId} label={link.paseoName} hint={link.identifier}
-                value={!hidden.has(link.projectId)} disabled={settings.saving}
-                onValueChange={(visible) => setVisible(link.projectId, visible, link.paseoName)} />
-            ))}
-            {settings.saveError && (
-              <SettingsAction label="Project preferences not saved" error={settings.saveError} actionLabel="Reload"
-                disabled={settings.saving} onPress={() => { void settings.reload(); }} />
-            )}
-          </SettingsCard>
-        </SettingsSection>
-      )}
-    </>
   );
 }
