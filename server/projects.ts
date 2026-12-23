@@ -3,7 +3,7 @@ import type { RpcInput } from "@getpaseo/plugin";
 import { execCommand, type PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { issueDetailRpc, openIssueStatus, openIssuesRpc, openStatuses } from "../shared/projects";
-import type { searchTicketAttachmentsRpc } from "../shared/ticket-attachments";
+import { ticketAttachment, type searchTicketAttachmentsRpc } from "../shared/ticket-attachments";
 import { hostCache, issueDetailKey, issueKey, projectKey, readCachedProjects, type LocalCache } from "./cache";
 
 const bindingSchema = z.discriminatedUnion("resolution", [
@@ -194,13 +194,6 @@ const attachmentIssueSchema = issueDetailSchema.extend({
 });
 
 const attachmentLimit = 8;
-
-function ticketAttachment({ identifier, title, url }: { identifier: string; title: string; url: string }, description: string) {
-  return {
-    id: url, identifier, title, url, resourceType: "issue",
-    text: [`${identifier}: ${title}`, url, description].filter(Boolean).join("\n\n"),
-  };
-}
 
 async function readAttachmentIssue(identifier: string) {
   try {

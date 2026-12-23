@@ -7,6 +7,7 @@ import { projectOrderSettings } from "./shared/project-order";
 import { lificBackgroundRefreshMs, refreshTicketCacheRpc } from "./shared/projects";
 import { ticketAttachments } from "./shared/ticket-attachments";
 import { TicketScreen, ticketScreenId } from "./client/ticket";
+import { TicketChatComposer, TicketChatProject } from "./client/ticket-chat";
 
 const screenId = "linked-projects";
 
@@ -20,6 +21,8 @@ function LificItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
 export default function contribute(client: PluginClientContext) {
   const settingsId = projectOrderSettings.id;
   const removeAttachmentSource = client.addAttachmentSource(ticketAttachments);
+  const removeChatProject = client.addNewWorkspaceItem({ id: "ticket-chat-project", Component: TicketChatProject });
+  const removeChatComposer = client.addComposerItem({ id: "ticket-chat-composer", Component: TicketChatComposer });
   const removeSettings = client.addSettingsScreen({
     id: settingsId, title: "Projects", icon: "SlidersHorizontal", Component: ProjectOrder,
   });
@@ -50,6 +53,8 @@ export default function contribute(client: PluginClientContext) {
     removeTicketScreen();
     removeScreen();
     removeSettings();
+    removeChatComposer();
+    removeChatProject();
     removeAttachmentSource();
   };
 }

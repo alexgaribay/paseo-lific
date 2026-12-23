@@ -1,4 +1,4 @@
-import { defineAttachmentSource, defineRpc, PluginAttachmentSearchPayloadSchema } from "@getpaseo/plugin";
+import { defineAttachmentSource, defineRpc, PluginAttachmentSearchPayloadSchema, type PluginAttachmentItem } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const searchTicketAttachmentsRpc = defineRpc({
@@ -15,3 +15,10 @@ export const ticketAttachments = defineAttachmentSource({
   searchPlaceholder: "Search by ticket ID or title",
   search: searchTicketAttachmentsRpc,
 });
+
+export function ticketAttachment({ identifier, title, url }: Pick<PluginAttachmentItem, "identifier" | "title" | "url">, description: string): PluginAttachmentItem {
+  return {
+    id: url, identifier, title, url, resourceType: "issue",
+    text: [`${identifier}: ${title}`, url, description].filter(Boolean).join("\n\n"),
+  };
+}
