@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import type { RpcInput } from "@getpaseo/plugin";
 import { execCommand, type PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { issueDetailRpc, openIssueStatus, openIssuesRpc, openStatuses } from "../shared/projects";
+import { issueDetailRpc, issuePriority, openIssueStatus, openIssuesRpc, openStatuses } from "../shared/projects";
 import { ticketAttachment, type searchTicketAttachmentsRpc } from "../shared/ticket-attachments";
 import { hostCache, issueDetailKey, issueKey, projectKey, readCachedProjects, type LocalCache } from "./cache";
 
@@ -92,6 +92,7 @@ const issueListSchema = z.array(z.object({
   identifier: z.string(),
   title: z.string(),
   status: openIssueStatus,
+  priority: issuePriority.optional(),
   web_url: z.httpUrl(),
 }));
 const issueLimit = 500;

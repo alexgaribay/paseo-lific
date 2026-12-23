@@ -29,6 +29,8 @@ export const refreshTicketCacheRpc = defineRpc({
 });
 export const openStatuses = ["active", "todo", "backlog"] as const;
 export const openIssueStatus = z.enum(openStatuses);
+export const issuePriorities = ["urgent", "high", "medium", "low", "none"] as const;
+export const issuePriority = z.enum(issuePriorities);
 
 export const openIssuesRpc = defineRpc({
   name: "projects.open-issues",
@@ -38,6 +40,7 @@ export const openIssuesRpc = defineRpc({
       identifier: z.string(),
       title: z.string(),
       status: openIssueStatus,
+      priority: issuePriority.optional(),
       url: z.httpUrl(),
     })),
     limited: z.array(openIssueStatus),

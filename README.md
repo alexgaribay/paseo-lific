@@ -36,6 +36,7 @@ Requirements: Paseo 0.21.1 or newer, Node.js and npm for local installation, and
 ## Using the plugin
 
 - **Browse tickets:** Open **Lific** in the sidebar and select a project. The list groups open tickets into **In progress**, **To do**, and **Backlog**. Click a ticket to read its Markdown description or open it in Lific.
+- **Filter & sort:** Search by ticket ID or title, narrow the list to a status, and sort within each status group by priority, ID, title, or Lific order. Priority runs from urgent to low, with unprioritized tickets last. Select **Apply** to save the view on this device across projects and app sessions. **Reset** restores all open statuses and Lific's ordering.
 - **Manage projects:** Use **Manage projects** to reorder or hide tabs for that host. Hiding a project does not unlink it from Lific or discard its saved position.
 - **Start a chat:** In a ticket's detail view, select **New chat** to open a configurable draft for the linked project. The ticket is attached on desktop. If the compact draft prompts you to open the model controls, do so to finish attaching it. Choose the model and workspace options, then submit when ready; the plugin doesn't send a message automatically.
 - **Attach a ticket manually:** In a chat or the **New workspace** composer, open **Add attachment → Attach Lific ticket** and search by ID or title. Attachments contain a snapshot of the ticket ID, title, URL, and description, not comments or files.

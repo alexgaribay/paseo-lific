@@ -1,16 +1,16 @@
 import { useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { ExternalLink, FlatList, Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { useMemo, useState } from "react";
+import { ExternalLink, FlatList, Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
+import { useMemo, useRef, useState } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { orderProjects, projectOrderSettings, visibleProjects } from "../shared/project-order";
-import { openStatuses } from "../shared/projects";
+import { defaultTicketView, groupTickets, ticketViewSettings, type TicketView } from "../shared/ticket-view";
 import { useOpenIssues } from "./issues";
 import { useLinkedProjects } from "./linked-projects";
 import { TicketDetail, ticketScreenId } from "./ticket";
+import { TicketFilterButton, TicketFilterEditor } from "./ticket-filters";
 import { freshness, IconButton, Notice, StatusIcon, statusLabel, touchTarget, type Issue } from "./ui";
 
 type Theme = PluginScreenProps["theme"];
-type TicketRow = Issue | { status: Issue["status"]; count: number };
 /** Narrowest screen that fits a ticket beside the list. */
 const splitWidth = 900;
 /** Web only: takes the covered list out of the tab order without losing its layout or scroll position. */
@@ -78,6 +78,22 @@ function TicketItem({ issue, active, singleLine, compact, theme, onPress }: {
 
 export function LinkedProjects({ theme, host, layout, openScreen, onManageProjects }: PluginScreenProps & { onManageProjects(): void }) {
   const order = useSettings(projectOrderSettings);
+  const viewSettings = useSettings(ticketViewSettings);
+  const view = viewSettings.status === "ready" ? viewSettings.values : defaultTicketView;
+  const [editing, setEditing] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const filterButton = useRef<View>(null);
+  function closeEditor() {
+    setEditing(false);
+    // The host returns focus from its wide dialog, but not from its sheet.
+    if (layout.compact && layout.platform === "web") filterButton.current?.focus();
+  }
+  async function applyView(value: TicketView) {
+    if (viewSettings.status !== "ready" || viewSettings.saving) return;
+    setSaveFailed(false);
+    if (await viewSettings.save(value, viewSettings.revision)) closeEditor();
+    else setSaveFailed(true);
+  }
   const [width, setWidth] = useState(0);
   const [selectedId, setSelectedId] = useState<string>();
   const [selectedTicket, setSelectedTicket] = useState<{
@@ -96,19 +112,8 @@ export function LinkedProjects({ theme, host, layout, openScreen, onManageProjec
   const issues = ticketData?.issues;
   const limited = ticketData?.limited;
   const loading = projects.isFetching || tickets.isFetching;
-  const { rows, headers } = useMemo(() => {
-    const byStatus: Record<Issue["status"], Issue[]> = { active: [], todo: [], backlog: [] };
-    for (const issue of issues ?? []) byStatus[issue.status].push(issue);
-    const rows: TicketRow[] = [];
-    const headers: number[] = [];
-    for (const status of openStatuses) {
-      const group = byStatus[status];
-      if (!group.length) continue;
-      headers.push(rows.length);
-      rows.push({ status, count: group.length }, ...group);
-    }
-    return { rows, headers };
-  }, [issues]);
+  const { rows, headers, count } = useMemo(() => groupTickets(issues, view), [issues, view]);
+  const filtered = view.status !== "all" || !!view.query;
 
   const opened = selectedTicket && selectedTicket.hostId === host.id && selectedTicket.projectId === selected?.projectId
     && selectedTicket.identifier === selected.identifier ? selectedTicket : undefined;
@@ -119,7 +124,7 @@ export function LinkedProjects({ theme, host, layout, openScreen, onManageProjec
   const muted = { color: colors.foregroundMuted, fontSize: fontSize?.sm ?? 13 };
   const padding = layout.compact ? 16 : 24;
   const summary = [
-    issues && `${issues.length}${limited?.length ? "+" : ""} open`,
+    issues && `${filtered ? `${count} of ` : ""}${issues.length}${limited?.length ? "+" : ""} open`,
     freshness(loading, updatedAt),
   ].filter(Boolean).join(" · ");
 
@@ -165,6 +170,15 @@ export function LinkedProjects({ theme, host, layout, openScreen, onManageProjec
             }} />
         </View>
         <View style={{ paddingTop: 8, paddingHorizontal: padding, gap: 8 }}>
+          {selected && viewSettings.status === "ready" && (
+            <TicketFilterButton ref={filterButton} value={view} expanded={editing} compact={layout.compact} theme={theme} onPress={() => {
+              setSaveFailed(false);
+              setEditing(true);
+            }} />
+          )}
+          {selected && (viewSettings.status === "error" || viewSettings.status === "invalid") && (
+            <Notice theme={theme}>Could not load ticket filters. Showing the default list.</Notice>
+          )}
           {order.status === "loading" && !!projectData?.links.length && <Text style={muted}>Loading project order…</Text>}
           {(order.status === "error" || order.status === "invalid") && !!links && links.length > 1 && (
             <Notice theme={theme}>Could not read the saved project order. Showing projects alphabetically.</Notice>
@@ -189,7 +203,8 @@ export function LinkedProjects({ theme, host, layout, openScreen, onManageProjec
             keyExtractor={(row) => "count" in row ? `status:${row.status}` : row.identifier}
             ListEmptyComponent={ticketData || !tickets.isError ? (
               <Text accessibilityLiveRegion="polite" style={[muted, { paddingTop: 12, paddingHorizontal: 12 }]}>
-                {ticketData ? "No open tickets in this project." : "Loading open tickets…"}
+                {issues?.length && filtered ? "No tickets match these filters."
+                  : ticketData ? "No open tickets in this project." : "Loading open tickets…"}
               </Text>
             ) : null}
             renderItem={({ item }) => "count" in item ? (
@@ -219,6 +234,14 @@ export function LinkedProjects({ theme, host, layout, openScreen, onManageProjec
             )} />
         )}
       </View>
+      <Modal title="Filter & sort tickets" open={editing} onOpenChange={(open) => {
+        if (!open && !viewSettings.saving) closeEditor();
+      }}>
+        {editing && (
+          <TicketFilterEditor initial={view} theme={theme} layout={layout} saving={viewSettings.saving}
+            error={saveFailed ? "Could not save ticket filters. Try again." : null} onApply={(value) => void applyView(value)} />
+        )}
+      </Modal>
       {opened && openIssue && (
         <View style={split
           ? { flex: 3, minWidth: 0, borderStartWidth: 1, borderStartColor: colors.border }
